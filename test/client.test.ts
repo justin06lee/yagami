@@ -260,3 +260,21 @@ describe("host config sync", () => {
     expect(response.content).toContainEqual({ type: "text", text: "hello" });
   });
 });
+
+describe("agent-only harnesses through the client", () => {
+  const agy = () => new FakeProvider("antigravity", { ...FULL_CAPS, agentOnly: true }, undefined, "Google Antigravity");
+
+  it("turn() runs a one-shot task; messages.create and chat.completions refuse", async () => {
+    const yagami = new Yagami({ providers: [new FakeProvider("claude"), agy()], syncHostConfig: false });
+    await expect(yagami.turn({ harness: "antigravity", system: "be brief", text: "hi" })).resolves.toMatchObject({ harness: "antigravity", text: "hello" });
+    await expect(yagami.messages.create({ model: "antigravity", max_tokens: 10, messages: [{ role: "user", content: "hi" }] })).rejects.toMatchObject({ status: 403 });
+    await expect(yagami.chat.completions.create({ model: "antigravity", messages: [{ role: "user", content: "hi" }] })).rejects.toMatchObject({ status: 403 });
+  });
+
+  it("harnesses() marks it agent-only", async () => {
+    const yagami = new Yagami({ providers: [new FakeProvider("claude"), agy()], syncHostConfig: false });
+    const rows = await yagami.harnesses({ status: false });
+    expect(rows.find((h) => h.id === "antigravity")?.agentOnly).toBe(true);
+    expect(rows.find((h) => h.id === "claude")?.agentOnly).toBeUndefined();
+  });
+});

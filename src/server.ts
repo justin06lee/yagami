@@ -50,6 +50,12 @@ export async function startYagami(overrides: StartOptions = {}): Promise<Running
     sessionCache,
     appName: "yagami",
   });
+  const fallback = engine.defaultProvider;
+  if (fallback.capabilities.agentOnly) {
+    throw new Error(
+      `${fallback.label} can't be the server's default provider: its terms forbid serving it as a model API. Pick another with --provider, or use it through the library (turn() or a session).`,
+    );
+  }
 
   const app = createApp({
     engine,

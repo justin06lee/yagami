@@ -1,3 +1,4 @@
+import * as path from "node:path";
 import { findExecutable } from "../executable.js";
 import { ProviderNotInstalledError } from "../errors.js";
 import type { Provider } from "../provider.js";
@@ -23,9 +24,21 @@ export interface ProviderPreset {
   turnMode?: string;
   /** Print mode only: arguments that select a model, `{model}` replaced. */
   modelArgs?: string[];
+  /** Agent use only, never the model API (see ProviderCapabilities.agentOnly). */
+  agentOnly?: boolean;
   loginCommand: string;
   installHint: string;
 }
+
+/**
+ * Launch commands whose terms forbid serving the harness as a raw model
+ * proxy, whatever id a config gives them. Google Antigravity's terms
+ * (antigravity.google/terms, clause 6) allow a third-party front end over
+ * ACP, headless use and calls as a tool or subagent, but not "repurposing
+ * the Antigravity harness to act as a raw model proxy for an external agent
+ * loop or inference backend".
+ */
+const AGENT_ONLY_COMMANDS = new Set(["agy"]);
 
 /**
  * Built-in catalog. Native drivers for Claude Code and Codex; everything
@@ -45,7 +58,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
   { id: "codex", label: "Codex CLI", kind: "codex", command: "codex", args: [], loginCommand: "codex login", installHint: "npm i -g @openai/codex" },
   { id: "opencode", label: "OpenCode", kind: "acp", command: "opencode", args: ["acp"], loginCommand: "opencode auth login", installHint: "curl -fsSL https://opencode.ai/install | bash" },
   { id: "gemini", label: "Gemini CLI", kind: "acp", command: "gemini", args: ["--acp"], loginCommand: "gemini (then /auth)", installHint: "npm i -g @google/gemini-cli" },
-  { id: "antigravity", label: "Google Antigravity", kind: "acp", command: "agy", args: ["acp"], turnMode: "default", loginCommand: "agy (sign in with Google when it asks)", installHint: "curl -fsSL https://antigravity.google/cli/install.sh | bash (or brew install --cask antigravity-cli)" },
+  { id: "antigravity", label: "Google Antigravity", kind: "acp", command: "agy", args: ["acp"], turnMode: "default", agentOnly: true, loginCommand: "agy (sign in with Google when it asks)", installHint: "curl -fsSL https://antigravity.google/cli/install.sh | bash (or brew install --cask antigravity-cli)" },
   { id: "copilot", label: "GitHub Copilot CLI", kind: "acp", command: "copilot", args: ["--acp"], loginCommand: "copilot (then /login)", installHint: "npm i -g @github/copilot" },
   { id: "cursor", label: "Cursor Agent", kind: "acp", command: "cursor-agent", args: ["acp"], loginCommand: "cursor-agent login", installHint: "curl https://cursor.com/install -fsS | bash" },
   { id: "grok", label: "Grok Build", kind: "acp", command: "grok", args: ["agent", "stdio"], turnEnv: { GROK_SANDBOX: "read-only" }, loginCommand: "grok login", installHint: "npm i -g @xai-official/grok (or brew install --cask grok-build)" },
@@ -178,6 +191,7 @@ export function createProvider(id: string, entry: ProviderConfigEntry = {}, comm
     loginCommand: entry.loginCommand ?? preset?.loginCommand ?? `${command} (sign in per its docs)`,
     installHint: entry.installHint ?? preset?.installHint ?? `Install \`${command}\`.`,
     ...(common.workDir ? { workDir: common.workDir } : {}),
+    ...(preset?.agentOnly || AGENT_ONLY_COMMANDS.has(path.basename(entry.path ?? command)) ? { agentOnly: true } : {}),
   };
   if (kind === "print") {
     const modelArgs = entry.modelArgs ?? preset?.modelArgs;

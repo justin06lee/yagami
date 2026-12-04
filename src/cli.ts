@@ -396,10 +396,11 @@ program
       try {
         const engine = new YagamiEngine({ providerConfig, defaultProvider, ...(cfg.defaultModel ? { defaultModel: cfg.defaultModel } : {}) });
         const started = Date.now();
-        const result = await engine.complete({
-          messages: [{ role: "user", content: "Reply with exactly: pong" }],
-          max_tokens: 32,
-        });
+        const result = await engine.complete(
+          { messages: [{ role: "user", content: "Reply with exactly: pong" }], max_tokens: 32 },
+          // a one-shot task, which an agent-only default harness also takes
+          { task: true },
+        );
         const text = result.response.content
           .filter((b) => b.type === "text")
           .map((b) => b["text"])
@@ -438,10 +439,12 @@ program
         if (opts.provider && provider !== opts.provider) continue;
         if (models.length === 0 && !error) continue;
         reported += 1;
-        console.log(`${provider}${provider === engine.defaultProviderId ? " (default — bare ids work too)" : ""}`);
+        const agentOnly = engine.harness(provider).capabilities.agentOnly === true;
+        console.log(`${provider}${provider === engine.defaultProviderId ? " (default — bare ids work too)" : ""}${agentOnly ? " (agent only — not served over the API; its terms allow one-shot tasks and sessions)" : ""}`);
         if (error) console.log(`  ✗ ${error.split("\n")[0]}`);
         for (const m of models) {
-          console.log(`  ${qualifiedModel(provider, m.id).padEnd(40)} ${m.display_name}${m.resolved_model ? ` → ${m.resolved_model}` : ""}`);
+          // an agent-only harness takes its own ids through turn({ harness, model })
+          console.log(`  ${(agentOnly ? m.id : qualifiedModel(provider, m.id)).padEnd(40)} ${m.display_name}${m.resolved_model ? ` → ${m.resolved_model}` : ""}`);
         }
       }
       if (reported === 0) console.log("no models reported — run `yagami doctor`");
