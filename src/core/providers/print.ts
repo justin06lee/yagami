@@ -11,6 +11,8 @@ import { killTree } from "./process.js";
 import { AsyncQueue } from "./queue.js";
 
 export interface PrintProviderOptions {
+  /** Agent use only, never the model API (see ProviderCapabilities.agentOnly). */
+  agentOnly?: boolean;
   id: string;
   label: string;
   /** Executable name or path, resolved like any other CLI. */
@@ -75,6 +77,7 @@ export class PrintProvider implements Provider {
 
   constructor(options: PrintProviderOptions) {
     this.id = options.id;
+    if (options.agentOnly) this.capabilities.agentOnly = true;
     this.label = options.label;
     this.loginCommand = options.loginCommand ?? `${options.command} (sign in per its docs)`;
     this.executable = resolveExecutable(options.id, options.command, options.installHint ?? `Install \`${options.command}\` and sign in.`, {

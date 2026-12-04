@@ -198,6 +198,7 @@ export class Yagami {
     let thinking = "";
     try {
       const result = await this.engine.complete(req, {
+        task: true,
         ...(options.signal ? { signal: options.signal } : {}),
         ...(options.onText ? { onText: options.onText } : {}),
         onThinking: (delta) => {

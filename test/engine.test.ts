@@ -433,3 +433,44 @@ describe("server tools", () => {
     expect(codex.calls).toHaveLength(0);
   });
 });
+
+describe("agent-only harnesses", () => {
+  const agy = () => new FakeProvider("antigravity", { ...FULL_CAPS, agentOnly: true }, () => reply("done"), "Google Antigravity");
+
+  it("refuses the model API, streaming or not", async () => {
+    const engine = makeEngine([new FakeProvider("claude"), agy()]);
+    await expect(engine.complete({ model: "antigravity", messages: [USER("hi")] })).rejects.toMatchObject({ status: 403, type: "permission_error" });
+    expect(() => engine.stream({ model: "antigravity:gemini", messages: [USER("hi")] })).toThrowError(/raw model proxy/);
+  });
+
+  it("runs a one-shot task: one user message, a system prompt allowed", async () => {
+    const a = agy();
+    const engine = makeEngine([new FakeProvider("claude"), a]);
+    const result = await engine.complete({ model: "antigravity", system: "be brief", messages: [USER("summarize")] }, { task: true });
+    expect(result.provider).toBe("antigravity");
+    expect(a.calls).toHaveLength(1);
+  });
+
+  it("refuses a replayed conversation or MCP servers even as a task", async () => {
+    const a = agy();
+    const engine = makeEngine([new FakeProvider("claude"), a]);
+    await expect(
+      engine.complete({ model: "antigravity", messages: [USER("a"), ASSISTANT("b"), USER("c")] }, { task: true }),
+    ).rejects.toThrowError(/one-shot tasks only/);
+    await expect(
+      engine.complete({ model: "antigravity", mcp_servers: [{ type: "url", url: "http://127.0.0.1:1/mcp", name: "x" }], messages: [USER("a")] } as never, { task: true }),
+    ).rejects.toThrowError(/one-shot tasks only/);
+    expect(a.calls).toHaveLength(0);
+  });
+
+  it("leaves agent-only harnesses out of the model list", async () => {
+    const engine = makeEngine([new FakeProvider("claude"), agy()]);
+    expect((await engine.listModels()).map((m) => m.provider)).not.toContain("antigravity");
+    expect((await engine.harnessModels("antigravity")).map((m) => m.id)).toEqual(["fake-1"]);
+  });
+
+  it("does not touch other harnesses", async () => {
+    const engine = makeEngine([new FakeProvider("claude"), agy()]);
+    await expect(engine.complete({ messages: [USER("a"), ASSISTANT("b"), USER("c")] })).resolves.toMatchObject({ provider: "claude" });
+  });
+});

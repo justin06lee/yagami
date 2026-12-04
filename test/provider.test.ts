@@ -1,3 +1,6 @@
+import * as path from "node:path";
+import * as os from "node:os";
+import * as fs from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parseModelRef, qualifiedModel } from "../src/core/provider.js";
 import { createProvider, detectProviders, PROVIDER_PRESETS, presetFor } from "../src/core/providers/registry.js";
@@ -155,5 +158,16 @@ describe("toApiError", () => {
     expect(toApiError(limited)).toMatchObject({ status: 429, type: "rate_limit_error", cause: limited });
     expect(toApiError(new ProviderError("grok", "boom", 503))).toMatchObject({ status: 500, type: "api_error" });
     expect(toApiError(new UsageLimitError("grok", undefined, "balance exhausted (402)", 402))).toMatchObject({ status: 429, type: "rate_limit_error" });
+  });
+});
+
+describe("agent-only presets", () => {
+  it("marks Antigravity's preset, and any config entry that launches agy, agent-only", () => {
+    expect(presetFor("antigravity")?.agentOnly).toBe(true);
+    expect(PROVIDER_PRESETS.filter((p) => p.agentOnly).map((p) => p.id)).toEqual(["antigravity"]);
+    const bin = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "yagami-agy-")), "agy");
+    fs.writeFileSync(bin, "#!/bin/sh\n", { mode: 0o755 });
+    const custom = createProvider("my-agy", { kind: "print", command: "agy", path: bin, args: ["-p"] }, {});
+    expect(custom.capabilities.agentOnly).toBe(true);
   });
 });

@@ -6,7 +6,7 @@
 
 import { loadHostEngineConfig } from "./hostConfig.js";
 import type { Provider, ProviderStatus } from "./provider.js";
-import { createProvider, detectProviders, type ProviderConfigEntry, type ProviderKind } from "./providers/registry.js";
+import { createProvider, detectProviders, presetFor, type ProviderConfigEntry, type ProviderKind } from "./providers/registry.js";
 
 export interface Harness {
   id: string;
@@ -37,6 +37,12 @@ export interface Harness {
   detail?: string;
   /** Receives turns that name no harness. */
   isDefault: boolean;
+  /**
+   * Its terms allow agent use only — `turn()` and live sessions — never the
+   * model API (`messages.create`, `chat.completions`, the HTTP server).
+   * Google Antigravity is one.
+   */
+  agentOnly?: boolean;
   /** What a turn on this harness can carry. Present when installed. */
   capabilities?: {
     images: boolean;
@@ -93,6 +99,7 @@ export async function listHarnesses(options: ListHarnessesOptions = {}): Promise
       loginCommand: provider?.loginCommand ?? d.loginCommand,
       installHint: d.installHint,
       ...(detail ? { detail } : {}),
+      ...(provider?.capabilities.agentOnly || (!provider && presetFor(d.id)?.agentOnly) ? { agentOnly: true } : {}),
       ...(provider ? { provider } : {}),
     };
   });

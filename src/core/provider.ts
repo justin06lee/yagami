@@ -27,6 +27,13 @@ export interface ProviderCapabilities {
    * reported as `tool_use` / `tool_result` turn events.
    */
   mcpServers: boolean;
+  /**
+   * Usable as an agent only: one-shot tasks (`Yagami.turn`) and live
+   * sessions, never behind the model API (Messages, Chat Completions, the
+   * HTTP server). Set where the harness's terms forbid serving it as a raw
+   * model proxy — Google Antigravity's do.
+   */
+  agentOnly?: boolean;
 }
 
 /** One completion turn, already normalized by the engine. */

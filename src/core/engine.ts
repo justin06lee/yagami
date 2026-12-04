@@ -65,6 +65,12 @@ export interface CompleteOptions {
   /** Reply text as it arrives. The resolved response still carries all of it. */
   onText?: (delta: string) => void;
   onThinking?: (delta: string) => void;
+  /**
+   * A one-shot task (`Yagami.turn`): one user message, run by the harness as
+   * its own agent, rather than a model-API call. Only a task may run on an
+   * agent-only harness (Google Antigravity).
+   */
+  task?: boolean;
 }
 
 export interface StreamStart {
@@ -228,6 +234,8 @@ export class YagamiEngine {
   async listModels(): Promise<EngineModel[]> {
     const out: EngineModel[] = [];
     for (const { provider: id, models } of await this.probeModels()) {
+      // the model API can't serve an agent-only harness, so it doesn't list one
+      if (this.providers.get(id)?.capabilities.agentOnly) continue;
       for (const m of models) {
         if (id === this.defaultProviderId) out.push({ ...m, provider: id });
         out.push({ ...m, id: qualifiedModel(id, m.id), provider: id });
@@ -266,6 +274,33 @@ export class YagamiEngine {
       this.modelsPromises.set(id, promise);
     }
     return promise;
+  }
+
+  /**
+   * An agent-only harness answers one-shot tasks, never the model API: its
+   * terms forbid serving it as a raw model proxy for another app's agent
+   * loop or inference backend. A task is one user message with no MCP
+   * servers — what `agy -p "…"` itself takes.
+   */
+  private assertAllowedUse(req: MessagesRequest, task: boolean): void {
+    const { provider } = this.resolve(req.model);
+    if (!provider.capabilities.agentOnly) return;
+    const how = "Use it as an agent instead: `yagami.turn({ harness })` for a one-shot task, or a live session (`openSession`).";
+    if (!task) {
+      throw new ApiError(
+        403,
+        "permission_error",
+        `${provider.label} can't be served as a model API: its terms forbid using the harness as a raw model proxy for another agent loop or inference backend. ${how}`,
+      );
+    }
+    const messages = Array.isArray(req.messages) ? req.messages : [];
+    if (messages.length !== 1 || messages[0]?.role !== "user" || (Array.isArray(req.mcp_servers) && req.mcp_servers.length > 0)) {
+      throw new ApiError(
+        403,
+        "permission_error",
+        `${provider.label} takes one-shot tasks only: a single user message, no replayed conversation and no MCP servers. ${how}`,
+      );
+    }
   }
 
   private prepare(req: MessagesRequest, opts: { skipResume?: boolean } = {}): PreparedTurn {
@@ -432,6 +467,7 @@ export class YagamiEngine {
   }
 
   async complete(req: MessagesRequest, options: CompleteOptions = {}): Promise<CompleteResult> {
+    this.assertAllowedUse(req, options.task === true);
     const prepared = this.prepare(req);
     await this.confirmEffort(prepared);
     let emitted = false;
@@ -540,6 +576,7 @@ export class YagamiEngine {
    * of Anthropic-style SSE events.
    */
   stream(req: MessagesRequest, streamOptions: StreamOptions = {}): StreamStart {
+    this.assertAllowedUse(req, false);
     const prepared = this.prepare(req);
     return {
       ignored: prepared.ignored,

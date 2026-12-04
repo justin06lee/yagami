@@ -119,6 +119,8 @@ export interface AcpProviderOptions {
   appName?: string;
   /** Id of the session config option that selects the model (default "model"). */
   modelConfigId?: string;
+  /** Agent use only, never the model API (see ProviderCapabilities.agentOnly). */
+  agentOnly?: boolean;
   loginCommand?: string;
   installHint?: string;
   /** Test seam: replaces process spawning. */
@@ -220,6 +222,7 @@ export class AcpProvider implements SessionProvider {
     this.workDir = options.workDir ?? path.join(os.tmpdir(), "yagami-workspace");
     this.appName = options.appName ?? "yagami";
     this.modelConfigId = options.modelConfigId ?? "model";
+    if (options.agentOnly) this.capabilities.agentOnly = true;
     this.connectImpl = options.connect ?? ((cwd) => this.spawnConnection(cwd, this.turnEnv));
     this.connectSession = options.connect ?? ((cwd) => this.spawnConnection(cwd, this.env));
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? HANDSHAKE_TIMEOUT_MS;

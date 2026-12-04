@@ -3,7 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { startYagami, type RunningServer } from "../src/server.js";
-import { FakeProvider } from "./helpers/fakeProvider.js";
+import { FULL_CAPS, FakeProvider } from "./helpers/fakeProvider.js";
 
 const KEY = "ygm_server_test";
 const savedDir = process.env["YAGAMI_CONFIG_DIR"];
@@ -34,6 +34,11 @@ function start(overrides: Parameters<typeof startYagami>[0] = {}): Promise<Runni
 describe("startYagami", () => {
   it("refuses to start without an API key", async () => {
     await expect(start({ apiKeys: [] })).rejects.toThrowError(/no API keys/);
+  });
+
+  it("refuses an agent-only harness as the default provider", async () => {
+    const agy = new FakeProvider("antigravity", { ...FULL_CAPS, agentOnly: true }, undefined, "Google Antigravity");
+    await expect(start({ providerInstances: [agy] })).rejects.toThrowError(/can't be the server's default provider/);
   });
 
   it("serves over real HTTP with explicit providers and gates /healthz details", async () => {
