@@ -697,6 +697,107 @@ describe("AcpProvider.openSession", () => {
     expect(events.filter((event) => event.type === "text").map((event) => (event as { text: string }).text).join(""))
       .toContain('"content":{"name":"Ruri"}');
   });
+
+  it("supports Antigravity HTTP MCP, native systemPrompt append, usage_update context, tool names, mode matching, and idle onEvent", async () => {
+    const calls: Record<string, unknown[]> = { newSession: [], setSessionMode: [] };
+    let handlers: AcpHandlers = {};
+    const conn: AcpConnection = {
+      agent: {
+        newSession: async (p: unknown) => {
+          calls["newSession"]!.push(p);
+          handlers.onUpdate?.({ sessionId: "ses-ag", update: { sessionUpdate: "usage_update", used: 0, size: 1_048_576 } } as never);
+          return {
+            sessionId: "ses-ag",
+            configOptions: [],
+            modes: { currentModeId: "default", availableModes: [{ id: "default" }, { id: "accept-edits" }, { id: "auto" }, { id: "plan" }] },
+          };
+        },
+        resumeSession: async () => ({ configOptions: [], modes: null }),
+        setSessionMode: async (p: unknown) => {
+          calls["setSessionMode"]!.push(p);
+          return {};
+        },
+        setSessionConfigOption: async () => ({}),
+        cancel: async () => {},
+        request: async () => ({}),
+        prompt: async () => {
+          handlers.onUpdate?.({
+            sessionId: "ses-ag",
+            update: { sessionUpdate: "tool_call", toolCallId: "c1", name: "read_file", kind: "read", title: "File a.ts", rawInput: { Path: "/tmp/a.ts" } },
+          } as never);
+          handlers.onUpdate?.({
+            sessionId: "ses-ag",
+            update: { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed", rawOutput: "ok" },
+          } as never);
+          handlers.onUpdate?.({
+            sessionId: "ses-ag",
+            update: { sessionUpdate: "usage_update", used: 12_345, size: 1_048_576 },
+          } as never);
+          return { stopReason: "end_turn", usage: { inputTokens: 25_000, outputTokens: 200 } };
+        },
+      } as never,
+      init: {
+        protocolVersion: 1,
+        agentCapabilities: {
+          sessionCapabilities: { resume: {} },
+          _meta: { antigravity: { systemPrompt: { append: true } } },
+        },
+        agentInfo: { name: "Antigravity ACP Server", version: "1.5.20" },
+      } as never,
+      setHandlers: (h) => {
+        handlers = h;
+      },
+      close: vi.fn(),
+    };
+    const agy = new AcpProvider({
+      id: "antigravity",
+      label: "Google Antigravity",
+      command: "agy",
+      httpMcp: true,
+      nativeSystemPrompt: true,
+      connect: async () => conn,
+    });
+    expect(agy.sessionCapabilities).toEqual({ fork: false, mcpServers: true, nativeSystemPrompt: true });
+
+    const background: unknown[] = [];
+    const s = agy.openSession({
+      cwd: "/tmp/proj",
+      systemPrompt: "RURI BRIEF",
+      mcpServers: { ruri: { url: "http://127.0.0.1:7777/ruri-mcp/c1" } },
+      native: { mode: "acceptEdits" },
+      permissions: { decide: async () => "allow" },
+      onEvent: (ev) => background.push(ev),
+    });
+
+    const events = await collect(s.send("hello"));
+    expect(calls["newSession"]).toEqual([
+      {
+        cwd: "/tmp/proj",
+        mcpServers: [{ type: "http", name: "ruri", url: "http://127.0.0.1:7777/ruri-mcp/c1", headers: [] }],
+        _meta: { antigravity: { systemPrompt: { append: "RURI BRIEF" } } },
+      },
+    ]);
+    expect(calls["setSessionMode"]).toEqual([{ sessionId: "ses-ag", modeId: "accept-edits" }]);
+    expect(events[0]).toEqual({ type: "session", sessionId: "ses-ag", nativeSystemPrompt: true });
+    expect(events.find((e) => e.type === "tool_call" && e.status === "started")).toMatchObject({
+      name: "read_file",
+      kind: "read",
+      title: "File a.ts",
+    });
+    expect(events.at(-1)).toMatchObject({
+      type: "done",
+      contextTokens: 12_345,
+      contextWindow: 1_048_576,
+    });
+
+    // Unsolicited reactive wakeup event after turn ends reaches onEvent
+    handlers.onUpdate?.({
+      sessionId: "ses-ag",
+      update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "woke up!" } },
+    } as never);
+    expect(background).toContainEqual({ type: "text", text: "woke up!" });
+    await s.close();
+  });
 });
 
 describe("AcpProvider over a real ACP connection", () => {

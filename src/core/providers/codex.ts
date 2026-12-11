@@ -62,7 +62,7 @@ export class CodexProvider implements SessionProvider {
     serverTools: false,
     mcpServers: false,
   };
-  readonly sessionCapabilities = { fork: true } as const;
+  readonly sessionCapabilities = { fork: true, mcpServers: true, nativeSystemPrompt: true } as const;
 
   private readonly workDir: string;
   private readonly sandbox: CodexSandboxMode;
