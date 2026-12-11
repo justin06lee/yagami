@@ -121,6 +121,10 @@ export interface AcpProviderOptions {
   modelConfigId?: string;
   /** Agent use only, never the model API (see ProviderCapabilities.agentOnly). */
   agentOnly?: boolean;
+  /** Accepts streamable-HTTP MCP servers in newSession/resumeSession even if omitted from initialize.mcpCapabilities. */
+  httpMcp?: boolean;
+  /** Advertises native system-prompt append (e.g. Antigravity's `_meta.antigravity.systemPrompt.append`). */
+  nativeSystemPrompt?: boolean;
   loginCommand?: string;
   installHint?: string;
   /** Test seam: replaces process spawning. */
@@ -140,13 +144,21 @@ const STATUS_TIMEOUT_MS = 12_000;
 
 /**
  * Translate session MCP server specs into ACP `newSession` servers. They are
- * streamable-HTTP endpoints, which an agent only accepts when it advertises
- * `mcpCapabilities.http`; otherwise this throws rather than silently opening
- * a session without the tools.
+ * streamable-HTTP endpoints, which an agent accepts when it advertises
+ * `mcpCapabilities.http` (or when `allowHttp` is set for an agent known to
+ * support HTTP MCP despite omitting the capability flag, such as `agy acp`);
+ * otherwise this throws rather than silently opening a session without the tools.
  */
-export function acpMcpServers(id: string, init: InitializeResponse, specs: Record<string, McpServerSpec> | undefined): McpServer[] {
+export function acpMcpServers(
+  id: string,
+  init: InitializeResponse,
+  specs: Record<string, McpServerSpec> | undefined,
+  allowHttp = false,
+): McpServer[] {
   if (!specs || Object.keys(specs).length === 0) return [];
-  const http = (init.agentCapabilities as { mcpCapabilities?: { http?: boolean } } | undefined)?.mcpCapabilities?.http === true;
+  const http =
+    allowHttp ||
+    (init.agentCapabilities as { mcpCapabilities?: { http?: boolean } } | undefined)?.mcpCapabilities?.http === true;
   if (!http) throw new ProviderError(id, "this agent cannot connect to HTTP MCP servers");
   return Object.entries(specs).map(([name, spec]) => ({
     type: "http",
@@ -188,19 +200,24 @@ export class AcpProvider implements SessionProvider {
     serverTools: false,
     mcpServers: false,
   };
-  readonly sessionCapabilities = { fork: false } as const;
+  readonly sessionCapabilities: {
+    readonly fork: false;
+    readonly mcpServers?: boolean;
+    readonly nativeSystemPrompt?: boolean;
+  };
 
   private readonly args: string[];
   private readonly env: NodeJS.ProcessEnv;
   private readonly turnEnv: NodeJS.ProcessEnv;
   private readonly turnMode: string | undefined;
+  private readonly httpMcp: boolean;
   private readonly workDir: string;
   private readonly appName: string;
   private readonly modelConfigId: string;
   /** Connects for a completion turn or probe: the agent held to reading. */
   private readonly connectImpl: (cwd: string) => Promise<AcpConnection>;
   /** Connects for an interactive session: the agent as its user runs it. */
-  private readonly connectSession: (cwd: string) => Promise<AcpConnection>;
+  private readonly connectSession: (cwd: string, extraArgs?: string[]) => Promise<AcpConnection>;
   private readonly handshakeTimeoutMs: number;
   private readonly probeTimeoutMs: number;
   /** Context sizes agents reported while running a model, by model id. */
@@ -219,22 +236,29 @@ export class AcpProvider implements SessionProvider {
     this.env = { ...process.env, ...options.env };
     this.turnEnv = { ...this.env, ...options.turnEnv };
     this.turnMode = options.turnMode;
+    this.httpMcp = options.httpMcp ?? false;
+    this.sessionCapabilities = {
+      fork: false,
+      ...(this.httpMcp ? { mcpServers: true } : {}),
+      ...(options.nativeSystemPrompt ? { nativeSystemPrompt: true } : {}),
+    };
     this.workDir = options.workDir ?? path.join(os.tmpdir(), "yagami-workspace");
     this.appName = options.appName ?? "yagami";
     this.modelConfigId = options.modelConfigId ?? "model";
     if (options.agentOnly) this.capabilities.agentOnly = true;
     this.connectImpl = options.connect ?? ((cwd) => this.spawnConnection(cwd, this.turnEnv));
-    this.connectSession = options.connect ?? ((cwd) => this.spawnConnection(cwd, this.env));
+    this.connectSession = options.connect ?? ((cwd, extraArgs) => this.spawnConnection(cwd, this.env, extraArgs));
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? HANDSHAKE_TIMEOUT_MS;
     this.probeTimeoutMs = options.probeTimeoutMs ?? PROBE_TIMEOUT_MS;
     fs.mkdirSync(this.workDir, { recursive: true });
   }
 
-  private spawnConnection(cwd: string, env: NodeJS.ProcessEnv): Promise<AcpConnection> {
+  private spawnConnection(cwd: string, env: NodeJS.ProcessEnv, extraArgs?: string[]): Promise<AcpConnection> {
     return new Promise<AcpConnection>((resolve, reject) => {
       let child: ChildProcess;
       try {
-        child = spawn(this.executable, this.args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+        const args = extraArgs?.length ? [...this.args, ...extraArgs] : this.args;
+        child = spawn(this.executable, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
       } catch (err) {
         reject(classifyProviderFailure(this.id, this.loginCommand, err));
         return;
@@ -440,10 +464,14 @@ export class AcpProvider implements SessionProvider {
     return new AcpAgentSession({
       id: this.id,
       modelConfigId: this.modelConfigId,
-      connect: (cwd) => this.connectSession(cwd),
+      httpMcp: this.httpMcp,
+      connect: (cwd, extraArgs) => this.connectSession(cwd, extraArgs),
       classify: (err, ctx) => this.classify(err, ctx),
       selectModel: (conn, sessionId, setup, model) => this.selectModel(conn, sessionId, setup, model),
       selectEffort: (conn, sessionId, setup, effort) => this.selectEffort(conn, sessionId, setup, effort),
+      noteContextWindow: (model, window) => {
+        if (model && window > 0) this.observedContexts.set(model, window);
+      },
       options,
     });
   }
@@ -568,6 +596,15 @@ export class AcpProvider implements SessionProvider {
 
   async listModels(): Promise<EngineModel[]> {
     return this.probe(async (conn, deadline) => {
+      let probeWindow: number | undefined;
+      conn.setHandlers({
+        onUpdate: (n) => {
+          const u = n.update as { sessionUpdate?: string; size?: unknown };
+          if (u.sessionUpdate === "usage_update" && typeof u.size === "number" && u.size > 0) {
+            probeWindow = u.size;
+          }
+        },
+      });
       const created = await conn.agent.newSession({ cwd: this.workDir, mcpServers: [] }).catch((err) => {
         throw this.classify(err);
       });
@@ -579,6 +616,7 @@ export class AcpProvider implements SessionProvider {
       const current = option ? option.currentValue : legacy?.current;
       // an agent may list its models both ways; the older list is where Grok puts context sizes
       const reported = new Map((legacyModels(created)?.available ?? []).flatMap((m) => (m.contextWindow ? [[m.id, m.contextWindow] as const] : [])));
+      if (probeWindow && current && !reported.has(current)) reported.set(current, probeWindow);
       const reasoning = effortOption(created);
       const own = option
         ? await this.modelEfforts(
@@ -600,12 +638,13 @@ export class AcpProvider implements SessionProvider {
             }))
           : [];
         const observed = this.observedContexts.get(o.id);
+        const reportedWindow = reported.get(o.id) ?? (probeWindow && !reported.size ? probeWindow : undefined);
         return {
           id: o.id,
           display_name: o.name,
           ...(o.description ? { description: o.description } : {}),
-          ...(reported.has(o.id)
-            ? { context_window: reported.get(o.id)!, context_window_source: "reported" as const }
+          ...(reportedWindow
+            ? { context_window: reportedWindow, context_window_source: "reported" as const }
             : observed
               ? { context_window: observed, context_window_source: "observed" as const }
               : {}),
@@ -741,10 +780,12 @@ export class AcpProvider implements SessionProvider {
 interface AcpSessionConfig {
   id: string;
   modelConfigId: string;
-  connect: (cwd: string) => Promise<AcpConnection>;
+  httpMcp: boolean;
+  connect: (cwd: string, extraArgs?: string[]) => Promise<AcpConnection>;
   classify: (err: unknown, context?: string) => Error;
   selectModel: (conn: AcpConnection, sessionId: string, setup: SessionSetup, model: string) => Promise<SessionSetup>;
   selectEffort: (conn: AcpConnection, sessionId: string, setup: SessionSetup, effort: string) => Promise<void>;
+  noteContextWindow: (model: string | undefined, window: number) => void;
   options: ProviderSessionOptions;
 }
 
@@ -758,6 +799,9 @@ class AcpAgentSession implements ProviderSession {
   private opening: Promise<void> | undefined;
   private closed = false;
   private costUsd: number | undefined;
+  private contextTokens: number | undefined;
+  private contextWindow: number | undefined;
+  private nativeSystemPrompt = false;
   /** Updates often omit title/kind — remember them from the start event. */
   private readonly toolMeta = new Map<string, { name: string; title?: string; kind?: string }>();
 
@@ -769,6 +813,11 @@ class AcpAgentSession implements ProviderSession {
     return this.sessionId;
   }
 
+  private emit(event: AgentEvent): void {
+    if (this.queue) this.queue.push(event);
+    else this.cfg.options.onEvent?.(event);
+  }
+
   private ensureOpen(): Promise<void> {
     this.opening ??= this.open();
     return this.opening;
@@ -776,27 +825,49 @@ class AcpAgentSession implements ProviderSession {
 
   private async open(): Promise<void> {
     const { options } = this.cfg;
-    const conn = await this.cfg.connect(options.cwd);
+    const rawArgs = (options.native as { args?: unknown } | undefined)?.args;
+    const extraArgs = Array.isArray(rawArgs) ? rawArgs.filter((a): a is string => typeof a === "string") : undefined;
+    const conn = await this.cfg.connect(options.cwd, extraArgs);
     this.conn = conn;
+    // Install handlers before session creation so initial session notifications
+    // (e.g. usage_update carrying the model's context window) are not missed.
+    conn.setHandlers({
+      onPermission: (p) => this.onPermission(p),
+      onInput: (p) => this.onInput(p),
+      onUpdate: (n) => this.onUpdate(n),
+    });
     let setup: SessionSetup;
-    const mcpServers = acpMcpServers(this.provider, conn.init, options.mcpServers);
+    const mcpServers = acpMcpServers(this.provider, conn.init, options.mcpServers, this.cfg.httpMcp);
+    const systemMeta =
+      options.systemPrompt && supportsSystemPromptAppend(conn.init)
+        ? { _meta: { antigravity: { systemPrompt: { append: options.systemPrompt } } } }
+        : undefined;
+    if (systemMeta) this.nativeSystemPrompt = true;
     if (options.resume && supportsResume(conn.init)) {
       setup = await conn.agent
-        .resumeSession({ sessionId: options.resume, cwd: options.cwd, ...(mcpServers.length > 0 ? { mcpServers } : {}) })
+        .resumeSession({
+          sessionId: options.resume,
+          cwd: options.cwd,
+          ...(mcpServers.length > 0 ? { mcpServers } : {}),
+          ...systemMeta,
+        } as ResumeSessionRequest)
         .catch((err) => {
           throw this.cfg.classify(err);
         });
       this.sessionId = options.resume;
     } else {
-      const created = await conn.agent.newSession({ cwd: options.cwd, mcpServers }).catch((err) => {
-        throw this.cfg.classify(err);
-      });
+      const created = await conn.agent
+        .newSession({ cwd: options.cwd, mcpServers, ...systemMeta } as NewSessionRequest)
+        .catch((err) => {
+          throw this.cfg.classify(err);
+        });
       this.sessionId = created.sessionId;
       setup = created;
     }
     const sessionId = this.sessionId;
     // verbatim by default: only an explicit native.mode changes the agent's mode
-    const mode = (options.native as { mode?: string } | undefined)?.mode;
+    const rawMode = (options.native as { mode?: string } | undefined)?.mode;
+    const mode = rawMode ? resolveSessionMode(setup, rawMode) : undefined;
     if (mode) {
       await conn.agent.setSessionMode({ sessionId, modeId: mode }).catch((err: unknown) => {
         debug(this.provider, `could not switch to the requested "${mode}" mode`, err);
@@ -804,19 +875,14 @@ class AcpAgentSession implements ProviderSession {
     }
     if (options.model) setup = await this.cfg.selectModel(conn, sessionId, setup, options.model);
     if (options.effort) await this.cfg.selectEffort(conn, sessionId, setup, options.effort);
-    conn.setHandlers({
-      onPermission: (p) => this.onPermission(p),
-      onInput: (p) => this.onInput(p),
-      onUpdate: (n) => this.onUpdate(n),
-    });
   }
 
   private async onPermission(p: RequestPermissionRequest): Promise<RequestPermissionResponse> {
-    const toolCall = p.toolCall as { title?: string; kind?: string; rawInput?: unknown } | undefined;
+    const toolCall = p.toolCall as { name?: string; title?: string; kind?: string; rawInput?: unknown } | undefined;
     const request: SessionPermissionRequest = {
       provider: this.provider,
       ...(this.sessionId ? { sessionId: this.sessionId } : {}),
-      tool: toolCall?.title ?? "tool",
+      tool: toolCall?.name ?? toolCall?.title ?? "tool",
       ...(toolCall?.kind ? { kind: toolCall.kind } : {}),
       ...(toolCall?.title ? { title: toolCall.title } : {}),
       input: toolCall?.rawInput,
@@ -829,7 +895,7 @@ class AcpAgentSession implements ProviderSession {
       // an unanswerable ask is a denied ask
       debug(this.provider, `the host's permission handler failed; denying ${request.tool}`, err);
     }
-    this.queue?.push({ type: "permission", request, decision });
+    this.emit({ type: "permission", request, decision });
     const preferred: Record<SessionPermissionDecision, string[]> = {
       allow: ["allow_once", "allow_always"],
       allow_always: ["allow_always", "allow_once"],
@@ -863,23 +929,23 @@ class AcpAgentSession implements ProviderSession {
   }
 
   private onUpdate(n: SessionNotification): void {
-    if (n.sessionId !== this.sessionId) return;
+    if (this.sessionId && n.sessionId !== this.sessionId) return;
     const u = n.update;
     switch (u.sessionUpdate) {
       case "agent_message_chunk":
-        if (u.content.type === "text") this.queue?.push({ type: "text", text: u.content.text });
+        if (u.content.type === "text") this.emit({ type: "text", text: u.content.text });
         break;
       case "agent_thought_chunk":
-        if (u.content.type === "text") this.queue?.push({ type: "thinking", text: u.content.text });
+        if (u.content.type === "text") this.emit({ type: "thinking", text: u.content.text });
         break;
       case "plan":
-        this.queue?.push({ type: "plan", plan: acpPlan(u as unknown as Record<string, unknown>) });
+        this.emit({ type: "plan", plan: acpPlan(u as unknown as Record<string, unknown>) });
         break;
       case "plan_update":
-        this.queue?.push({ type: "plan", plan: acpPlan((u as unknown as { plan?: Record<string, unknown> }).plan ?? {}) });
+        this.emit({ type: "plan", plan: acpPlan((u as unknown as { plan?: Record<string, unknown> }).plan ?? {}) });
         break;
       case "plan_removed":
-        this.queue?.push({
+        this.emit({
           type: "plan",
           plan: {
             ...(typeof (u as unknown as { planId?: unknown }).planId === "string"
@@ -890,10 +956,14 @@ class AcpAgentSession implements ProviderSession {
         });
         break;
       case "tool_call": {
-        const t = u as { toolCallId: string; title?: string; kind?: string; rawInput?: unknown };
-        const meta = { name: t.kind ?? "tool", ...(t.title ? { title: t.title } : {}), ...(t.kind ? { kind: t.kind } : {}) };
+        const t = u as { toolCallId: string; name?: string; title?: string; kind?: string; rawInput?: unknown };
+        const meta = {
+          name: t.name ?? t.kind ?? "tool",
+          ...(t.title ? { title: t.title } : {}),
+          ...(t.kind ? { kind: t.kind } : {}),
+        };
         this.toolMeta.set(t.toolCallId, meta);
-        this.queue?.push({
+        this.emit({
           type: "tool_call",
           id: t.toolCallId,
           status: "started",
@@ -903,10 +973,10 @@ class AcpAgentSession implements ProviderSession {
         break;
       }
       case "tool_call_update": {
-        const t = u as { toolCallId: string; status?: string; title?: string; kind?: string; rawOutput?: unknown };
+        const t = u as { toolCallId: string; status?: string; name?: string; title?: string; kind?: string; rawOutput?: unknown };
         const known = this.toolMeta.get(t.toolCallId);
         const meta = {
-          name: t.kind ?? known?.name ?? "tool",
+          name: t.name ?? known?.name ?? t.kind ?? "tool",
           ...(t.title ?? known?.title ? { title: t.title ?? known?.title } : {}),
           ...(t.kind ?? known?.kind ? { kind: t.kind ?? known?.kind } : {}),
         };
@@ -914,7 +984,7 @@ class AcpAgentSession implements ProviderSession {
         // a finished call gets no more updates; a session that runs for
         // hours must not remember every call it ever made
         if (status !== "updated") this.toolMeta.delete(t.toolCallId);
-        this.queue?.push({
+        this.emit({
           type: "tool_call",
           id: t.toolCallId,
           status,
@@ -924,12 +994,32 @@ class AcpAgentSession implements ProviderSession {
         break;
       }
       case "usage_update": {
-        const cost = (u as { cost?: { amount?: number; currency?: string } | null }).cost;
-        if (cost && typeof cost.amount === "number" && (cost.currency ?? "USD") === "USD") this.costUsd = cost.amount;
+        const usage = u as {
+          cost?: { amount?: number; currency?: string } | null;
+          used?: unknown;
+          size?: unknown;
+        };
+        if (usage.cost && typeof usage.cost.amount === "number" && (usage.cost.currency ?? "USD") === "USD") {
+          this.costUsd = usage.cost.amount;
+        }
+        const used = typeof usage.used === "number" && usage.used >= 0 ? usage.used : undefined;
+        const size = typeof usage.size === "number" && usage.size > 0 ? usage.size : undefined;
+        if (used !== undefined) this.contextTokens = used;
+        if (size !== undefined) {
+          this.contextWindow = size;
+          this.cfg.noteContextWindow(this.cfg.options.model, size);
+        }
+        if (used !== undefined || size !== undefined) {
+          this.emit({
+            type: "context",
+            ...(used !== undefined ? { tokens: used } : {}),
+            ...(size !== undefined ? { window: size } : {}),
+          });
+        }
         break;
       }
       default:
-        this.queue?.push({ type: "raw", provider: this.provider, payload: u });
+        this.emit({ type: "raw", provider: this.provider, payload: u });
         break;
     }
   }
@@ -952,13 +1042,22 @@ class AcpAgentSession implements ProviderSession {
           type: "done",
           usage: promptUsage(res),
           ...(this.costUsd !== undefined ? { costUsd: this.costUsd } : {}),
+          ...(this.contextTokens !== undefined ? { contextTokens: this.contextTokens } : {}),
+          ...(this.contextWindow !== undefined ? { contextWindow: this.contextWindow } : {}),
           stopReason: mapStopReason(res.stopReason),
         });
         queue.end();
       })
       .catch((err) => queue.fail(this.cfg.classify(err)));
     try {
-      yield { type: "session", sessionId };
+      yield { type: "session", sessionId, ...(this.nativeSystemPrompt ? { nativeSystemPrompt: true } : {}) };
+      if (this.contextWindow !== undefined || this.contextTokens !== undefined) {
+        yield {
+          type: "context",
+          ...(this.contextTokens !== undefined ? { tokens: this.contextTokens } : {}),
+          ...(this.contextWindow !== undefined ? { window: this.contextWindow } : {}),
+        };
+      }
       for await (const event of queue) yield event;
     } finally {
       if (this.queue === queue) this.queue = null;
@@ -978,6 +1077,22 @@ class AcpAgentSession implements ProviderSession {
     this.conn?.close();
     this.conn = undefined;
   }
+}
+
+function supportsSystemPromptAppend(init: InitializeResponse): boolean {
+  const meta = (init.agentCapabilities as { _meta?: { antigravity?: { systemPrompt?: { append?: unknown } } } } | undefined)
+    ?._meta;
+  return meta?.antigravity?.systemPrompt?.append === true;
+}
+
+/** Match a requested mode against the agent's available modes, tolerating camelCase vs kebab-case (e.g. acceptEdits → accept-edits). */
+function resolveSessionMode(setup: SessionSetup, requested: string): string {
+  const modes = (setup.modes as { availableModes?: Array<{ id: string }> } | null | undefined)?.availableModes;
+  if (!modes?.length) return requested;
+  if (modes.some((m) => m.id === requested)) return requested;
+  const norm = (s: string) => s.replace(/[-_]/g, "").toLowerCase();
+  const target = norm(requested);
+  return modes.find((m) => norm(m.id) === target)?.id ?? requested;
 }
 
 function acpPlan(raw: Record<string, unknown>): SessionPlan {

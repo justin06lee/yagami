@@ -268,7 +268,7 @@ export interface SessionPermissionHandler {
  * nest those under the spawning call instead of reading them as the reply.
  */
 export type AgentEvent =
-  | { type: "session"; sessionId: string }
+  | { type: "session"; sessionId: string; nativeSystemPrompt?: boolean }
   /** Provider-native turn id, used by hosts to fork an exact exchange. */
   | { type: "turn"; id: string }
   /** `messageId` groups the pieces of one message, where the harness says (Codex). */
@@ -287,7 +287,9 @@ export type AgentEvent =
     }
   | { type: "permission"; request: SessionPermissionRequest; decision: SessionPermissionDecision }
   | { type: "plan"; plan: SessionPlan }
-  | { type: "done"; usage?: Usage; costUsd?: number; stopReason?: string }
+  /** Live context occupancy and window capacity reported by the harness (e.g. ACP usage_update). */
+  | { type: "context"; tokens?: number; window?: number }
+  | { type: "done"; usage?: Usage; costUsd?: number; contextTokens?: number; contextWindow?: number; stopReason?: string }
   /** Anything the harness said that has no normalized shape. */
   | { type: "raw"; provider: string; payload: unknown };
 
@@ -326,13 +328,23 @@ export interface ProviderSessionOptions {
    * sessions go through AgentSession and its own `mcpServers` option.
    */
   mcpServers?: Record<string, McpServerSpec>;
-  /** Provider-specific escape hatch (Codex: { sandbox, approvalPolicy, config }; ACP: { mode }). */
+  /** Provider-specific escape hatch (Codex: { sandbox, approvalPolicy, config }; ACP: { mode, args }). */
   native?: Record<string, unknown>;
+  /**
+   * Called for unsolicited events arriving while no `send()` turn is active
+   * (e.g. reactive wakeups from background subagents, workflows, or timers,
+   * and initial session context updates).
+   */
+  onEvent?: (event: AgentEvent) => void;
 }
 
 export interface ProviderSessionCapabilities {
   /** Can fork a resumed conversation, optionally at an exact reported turn. */
   fork: boolean;
+  /** Accepts streamable-HTTP `mcpServers` in `openSession()`. */
+  mcpServers?: boolean;
+  /** Accepts `systemPrompt` natively on the session instead of user-turn `<system>` emulation. */
+  nativeSystemPrompt?: boolean;
 }
 
 /** One live conversation with a harness: send turns, get normalized events. */
