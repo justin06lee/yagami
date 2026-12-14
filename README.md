@@ -4,8 +4,8 @@
 
 # yagami
 
-**Your signed-in coding-agent CLIs as one self-hosted Anthropic- and OpenAI-compatible API.**<br>
-*Claude Code, Codex, OpenCode, Gemini CLI and any ACP agent — point any Anthropic or OpenAI client at your own subscriptions, or embed the engine as a library with zero config.*
+**Your signed-in coding-agent CLIs, driven from your own app with zero config.**<br>
+*Claude Code, Codex, OpenCode, Gemini CLI, Antigravity and any ACP agent — through Anthropic- and OpenAI-shaped calls, on your own subscriptions, with no API key.*
 
 </div>
 
@@ -13,101 +13,19 @@
 
 yagami does the T3-Code trick, generalized: it drives the coding-agent CLIs you already installed and logged into — Claude Code through the Agent SDK (`pathToClaudeCodeExecutable`), Codex through `codex exec`, and OpenCode, Gemini CLI, Copilot, Cursor, Qwen Code, Kimi, Goose and the rest of the [ACP registry](https://agentclientprotocol.com) through the Agent Client Protocol. No API keys from any vendor, no separate auth — each spawned engine uses the same login your terminal sessions do.
 
-There are two doors in, and they're deliberately different:
+It is a library for an app running on the machine with the signed-in CLIs: `new Yagami()` finds them itself. There is no server, no URL, no key and nothing to configure. (Up to 0.17 yagami also had an HTTP server mode; it was removed in 0.18.)
 
-| | Who it's for | What you get |
-|---|---|---|
-| **Server** — the `yagami` binary | A machine that should hand out an API key (a home server, a box your other apps talk to) | `yagami start` prints a **URL + API key** that works with any app that accepts an Anthropic *or* OpenAI base URL + key |
-| **Library** — `@justin06lee/yagami` | An app running *on* the machine with the signed-in CLIs | `new Yagami()` — **no URL, no API key, nothing to configure**. It finds the CLIs itself and syncs with the binary's config |
+> **Personal use only.** This exists so *you* can drive *your own tools* with *your own subscriptions*. Offering subscription-backed access to other people is against every one of these vendors' terms.
 
-> **Personal use only.** This exists so *you* can point *your own tools* at *your own subscriptions*. Offering subscription-backed access to other people is against every one of these vendors' terms. Keep the endpoint private and don't share keys.
-
-## Server mode
+## Install
 
 ```sh
-make          # bun install + build + install `yagami` onto your PATH (~/.local/bin)
-yagami start  # first run generates + saves an API key and prints it
+bun add @justin06lee/yagami
 ```
 
-`make update` stops any running yagami server, rebuilds, reinstalls, and restarts it. Or install from npm: `bun add -g @justin06lee/yagami`.
+The package also ships a small `yagami` command for checking the machine: `yagami doctor` (which harnesses are installed and signed in) and `yagami models`. `make` in this repo builds it and links it into `~/.local/bin`.
 
-```
-yagami v0.18.0
-  listening   http://127.0.0.1:8787
-  provider    claude — /Users/you/.local/bin/claude (2.1.238 (Claude Code))
-  also        codex, opencode (use model "<provider>:<model>")
-  api key     ygm_…
-
-Connect apps — either dialect, same key (`yagami key` prints ready-to-paste env exports):
-  Anthropic apps   baseURL http://127.0.0.1:8787      (ANTHROPIC_BASE_URL / ANTHROPIC_API_KEY)
-  OpenAI apps      baseURL http://127.0.0.1:8787/v1   (OPENAI_BASE_URL / OPENAI_API_KEY)
-```
-
-Apps can't be reached by a key alone — they need somewhere to route — so the pair is always **URL + key**. Most apps take them as a "base URL" field or the standard env vars; `yagami key` prints both ready to paste:
-
-```sh
-export ANTHROPIC_BASE_URL=http://127.0.0.1:8787   ANTHROPIC_API_KEY=ygm_...
-export OPENAI_BASE_URL=http://127.0.0.1:8787/v1   OPENAI_API_KEY=ygm_...
-```
-
-Anthropic-dialect apps speak to `POST /v1/messages`, OpenAI-dialect apps to `POST /v1/chat/completions` — same engine, same key, streaming included:
-
-```ts
-import Anthropic from "@anthropic-ai/sdk";
-const anthropic = new Anthropic({ baseURL: "http://127.0.0.1:8787", apiKey: process.env.YAGAMI_KEY });
-await anthropic.messages.create({ model: "sonnet", max_tokens: 1024, messages: [{ role: "user", content: "hello" }] });
-
-import OpenAI from "openai";
-const openai = new OpenAI({ baseURL: "http://127.0.0.1:8787/v1", apiKey: process.env.YAGAMI_KEY });
-await openai.chat.completions.create({ model: "codex:gpt-5.6-sol", messages: [{ role: "user", content: "hello" }] });
-```
-
-Or raw curl:
-
-```sh
-curl http://127.0.0.1:8787/v1/messages \
-  -H "x-api-key: ygm_..." -H "content-type: application/json" \
-  -d '{"model":"codex","max_tokens":64,"messages":[{"role":"user","content":"ping"}]}'
-
-curl http://127.0.0.1:8787/v1/chat/completions \
-  -H "authorization: Bearer ygm_..." -H "content-type: application/json" \
-  -d '{"model":"codex","messages":[{"role":"user","content":"ping"}]}'
-```
-
-### Web search and fetch
-
-`/v1/messages` accepts Anthropic's **server tools**, so a client can ask the engine to go look something up before it answers:
-
-```sh
-curl http://127.0.0.1:8787/v1/messages \
-  -H "x-api-key: ygm_..." -H "content-type: application/json" \
-  -d '{"model":"sonnet","max_tokens":600,
-       "tools":[{"type":"web_search_20260209","name":"web_search"}],
-       "messages":[{"role":"user","content":"What is the current stable Rust version?"}]}'
-```
-
-Server tools run *inside* the engine — they map onto the CLI's own `WebSearch` and `WebFetch`, and the results are folded into the reply. Nothing changes about the endpoint's contract: it still never emits a `tool_use` block for you to execute. Every dated variant of a type works (`web_search_20250305`, `web_search_20260209`, …), `tool_choice` may be `auto` or `none`, and any other tool in the array is rejected — a custom tool would have to run on your side, and there is no round trip here to run it on. Only the claude provider serves them; asking codex or an ACP agent for them fails loudly rather than quietly answering without the lookup.
-
-One caveat for OpenAI-dialect apps: the `model` field still routes through yagami's providers — set it to a model your CLIs actually serve (`sonnet`, `codex:gpt-5.6-sol`, `opencode:…`), not whatever `gpt-*` id the app defaults to.
-
-### MCP servers
-
-`/v1/messages` also accepts Anthropic's **MCP connector**: declare the servers in `mcp_servers`, enable them with `mcp_toolset` entries in `tools`, and the engine connects to them for the turn. The model calls their tools as it works, and the activity comes back in the reply as `mcp_tool_use` / `mcp_tool_result` content blocks, exactly as the real API does it:
-
-```sh
-curl http://127.0.0.1:8787/v1/messages \
-  -H "x-api-key: ygm_..." -H "content-type: application/json" \
-  -d '{"model":"opus","max_tokens":1024,
-       "mcp_servers":[{"type":"url","url":"http://127.0.0.1:52011/mcp","name":"editor"}],
-       "tools":[{"type":"mcp_toolset","mcp_server_name":"editor"}],
-       "messages":[{"role":"user","content":"What is the root node of the open scene?"}]}'
-```
-
-This is how a program gets tools without running a tool loop: the tools live wherever the MCP server lives (a game editor, a desktop app, a box on the LAN), the turn stays one request/response, and the server sees a normal MCP client. [hitbox](https://github.com/justin06lee/hitbox), the Godot fork with Claude built in, works this way: the editor is the MCP server, yagami is the brain. `authorization_token` becomes a bearer header, `tool_configuration.allowed_tools` and per-toolset `configs` narrow what the model may call, and `mcp_tool_use`/`mcp_tool_result` blocks echoed back in assistant history are accepted (they replay as a short trace when no cached session matches). Servers must speak streamable HTTP or SSE; the claude provider is the only one that connects them, and the turn cap rises from 1 to 64 model turns while they are connected.
-
-## Library mode
-
-For apps that run on the machine with the signed-in CLIs — a desktop app, a script, anything embedding the engine in-process. **No server, no URL, no API key**: `new Yagami()` auto-detects the CLIs and reads `~/.config/yagami/config.json` if the binary has one, so library and server stay in sync automatically.
+## Usage
 
 ```ts
 import { Yagami } from "@justin06lee/yagami";
@@ -138,6 +56,36 @@ const { response, costUsd } = await engine.complete({ messages: [{ role: "user",
 ```
 
 Every provider implements one small `Provider` contract (`run(turn)` → normalized `session`/`text`/`thinking`/`done` events, plus `listModels()` and `version()`, and optionally `status()` for sign-in state and `limits()` for plan usage), so adding a harness that isn't ACP-capable is one file. Failures are typed: `AuthRequiredError` (carries the login command), `ProviderNotInstalledError` (carries the install hint), `UsageLimitError` (a used-up plan, with `resetsAt` when the harness says), `ProviderError` (with the upstream HTTP `status` when the harness says). `Yagami` and `YagamiEngine` turns reject with an `ApiError` (the HTTP `status` and `type`) whose `cause` is that typed failure, so check `err.cause instanceof AuthRequiredError`. Every CLI yagami starts is ended with everything it started in turn — a launcher that re-executes itself, an npm shim, an agent's MCP servers — and nothing is left waiting on an agent that never answers: an ACP handshake has 30 seconds, a model-list or version probe 20, and a turn aborted before its session exists closes the agent. A consumer that stops reading a turn early ends its process too.
+
+### Web search and fetch
+
+`messages.create` accepts Anthropic's **server tools**, so a turn can go look something up before it answers:
+
+```ts
+await yagami.messages.create({
+  model: "sonnet",
+  tools: [{ type: "web_search_20260209", name: "web_search" }],
+  messages: [{ role: "user", content: "What is the current stable Rust version?" }],
+});
+```
+
+Server tools run *inside* the engine: they map onto the CLI's own `WebSearch` and `WebFetch`, and the results are folded into the reply. A turn still never returns a `tool_use` block for you to execute. Every dated variant of a type works (`web_search_20250305`, `web_search_20260209`, …), `tool_choice` may be `auto` or `none`, and any other tool in the array is rejected: a custom tool would have to run on your side, and there is no round trip here to run it on. Only the claude provider serves them; asking codex or an ACP agent for them fails loudly rather than quietly answering without the lookup. `turn({ webSearch: true })` is the same thing in the one-call form.
+
+### MCP servers
+
+`messages.create` also accepts Anthropic's **MCP connector**: declare the servers in `mcp_servers`, enable them with `mcp_toolset` entries in `tools`, and the engine connects to them for the turn. The model calls their tools as it works, and the activity comes back as `mcp_tool_use` / `mcp_tool_result` content blocks, exactly as the real API does it. When streaming, each arrives whole in its own `content_block_start` event:
+
+```ts
+for await (const ev of yagami.messages.create({
+  model: "opus",
+  stream: true,
+  mcp_servers: [{ type: "url", url: "http://127.0.0.1:52011/mcp", name: "editor" }],
+  tools: [{ type: "mcp_toolset", mcp_server_name: "editor" }],
+  messages: [{ role: "user", content: "What is the root node of the open scene?" }],
+})) { /* content_block_start carries mcp_tool_use / mcp_tool_result blocks */ }
+```
+
+This is how a program gets tools without running a tool loop: the tools live wherever the MCP server lives (a game editor, a desktop app, a box on the LAN), the turn stays one call, and the server sees a normal MCP client. `authorization_token` becomes a bearer header, `tool_configuration.allowed_tools` and per-toolset `configs` narrow what the model may call, and `mcp_tool_use`/`mcp_tool_result` blocks echoed back in assistant history are accepted (they replay as a short trace when no cached session matches). Servers must speak streamable HTTP or SSE. The claude provider is the only one that connects them, and the turn cap rises from 1 to 64 model turns while they are connected. A request's MCP headers go to Claude Code over stdin rather than its command line when the installed `claude` is new enough to take them that way.
 
 ### Harness list, models and one-call turns
 
@@ -281,11 +229,10 @@ if (isSessionProvider(codex)) {
 
 `ProviderSessionOptions` takes `cwd`, `model`, `resume`, `effort`, `systemPrompt` (extra developer instructions where the harness supports them — Codex `developerInstructions`, Antigravity `_meta.antigravity.systemPrompt.append`), `permissions`, optional `input`, `mcpServers`, `onEvent` (unsolicited updates between turns such as reactive wakeups), and a `native` escape hatch (Codex: `{ sandbox, approvalPolicy, config }`; ACP: `{ mode, args }`). `mcpServers` (`{ name: { url, headers?, allowedTools? } }`, streamable HTTP) connects the session to your own tool servers on top of whatever the harness loads from its config. Codex asks before running their tools, and that ask reaches `permissions.decide` with `server` set to the MCP server's name, so a host can allow exactly its own tools. ACP agents take the servers when they advertise HTTP MCP support or their preset enables `httpMcp` (such as Google Antigravity's `agy acp`), and they don't enforce `allowedTools`. A session provider reports `sessionCapabilities` (`fork`, `mcpServers`, `nativeSystemPrompt`); when `fork` is true, `{ resume, fork: true }` branches at the tip and `{ resume, forkAt: turnId }` branches through an exact `turn` event without mutating the source conversation. ACP `usage_update` notifications stream live `context` events (`tokens`, `window`) and carry `contextTokens`/`contextWindow` on `done`. Input fields preserve labels, options, required/secret flags, primitive constraints, and URLs; omitting the handler declines safely instead of hanging a turn. ACP sessions also map `effort` onto the agent's `thought_level` option when the session's model has one; the level is checked against the model you picked, not the agent's default. The completion-turn `run()` path stays for API-style callers; sessions are for hosts that want the real interactive agent.
 
-The server is also embeddable: `import { startYagami } from "@justin06lee/yagami/server"` — it takes the same fields as the config file plus `log` and `providerInstances` (hand-picked `Provider` objects instead of auto-detection).
 
 ## Providers
 
-A bare model id goes to the **default provider** (Claude Code unless you change it). `"<provider>:<model>"` routes to another harness; a bare provider id (`"codex"`) means that harness's own default model. `GET /v1/models` and `yagami models` list everything that's actually installed, with ids ready to paste.
+A bare model id goes to the **default provider** (Claude Code unless you change it). `"<provider>:<model>"` routes to another harness; a bare provider id (`"codex"`) means that harness's own default model. `yagami.models.list()` and `yagami models` list everything that's actually installed, with ids ready to paste.
 
 | Provider | Driven through | Resume | Images | System prompt | Thinking / effort |
 |---|---|---|---|---|---|
@@ -296,9 +243,9 @@ A bare model id goes to the **default provider** (Claude Code unless you change 
 
 The ACP row is the [ACP registry](https://agentclientprotocol.com/registry)'s coding agents, each launched as the registry launches it under the command its own installer puts on `PATH`: Google Antigravity (`agy acp`), Grok Build (`grok agent stdio`), Kimi Code (`kimi acp`), Muse Code (`muse acp`), Kiro (`kiro-cli acp`), Junie, Devin, Mistral Vibe (`vibe-acp`), Qoder, CodeBuddy, Poolside (`pool acp`) and the rest. A print-mode CLI gets the prompt on stdin (or as an argument) and its stdout is the reply: no sessions, no token counts, no model list. None is preset, because a print mode has no permission channel: yagami refuses every tool an ACP agent asks for, but cannot refuse a print-mode CLI anything, so whether a turn can edit files or run commands is up to the flags you give it. Freebuff is not here because it cannot be driven at all: its CLI is a terminal UI only, with no print mode and no ACP (as of 0.2.36).
 
-**Google Antigravity is agent-only.** Its [terms](https://antigravity.google/terms) (clause 6, as of December 2026) allow putting a third-party front end on it over ACP, running it headless and calling it as a tool or subagent from another harness. They forbid three things: using its OAuth tokens outside the official runtime, modifying or bypassing the runtime, and "repurposing the Antigravity harness to act as a raw model proxy for an external agent loop or inference backend". yagami launches the unmodified `agy acp` on the CLI's own sign-in and never reads its credentials. It serves Antigravity only as an agent: as a one-shot task through `yagami.turn({ harness: "antigravity" })` (one user message, like `agy -p`) or as a live session through `openSession`. The model API refuses it: `/v1/messages`, `/v1/chat/completions`, `messages.create` and `chat.completions` answer 403 `permission_error`, `/v1/models` leaves it out, and the server won't start with it as the default provider. The same holds for any config entry that launches `agy`. Its terms also forbid sharing one account's entitlements across users, so keep it to your own use.
+**Google Antigravity is agent-only.** Its [terms](https://antigravity.google/terms) (clause 6, as of December 2026) allow putting a third-party front end on it over ACP, running it headless and calling it as a tool or subagent from another harness. They forbid three things: using its OAuth tokens outside the official runtime, modifying or bypassing the runtime, and "repurposing the Antigravity harness to act as a raw model proxy for an external agent loop or inference backend". yagami launches the unmodified `agy acp` on the CLI's own sign-in and never reads its credentials. It serves Antigravity only as an agent: as a one-shot task through `yagami.turn({ harness: "antigravity" })` (one user message, like `agy -p`) or as a live session through `openSession`. The model API refuses it: `messages.create` and `chat.completions` reject it with a 403 `permission_error`, and `models.list()` leaves it out. The same holds for any config entry that launches `agy`. Its terms also forbid sharing one account's entitlements across users, so keep it to your own use.
 
-"Emulated" means the system prompt is folded into the user turn as a `<system>` block; unsupported `thinking`/`effort` are accepted and reported in `x-yagami-ignored` rather than rejected. An ACP agent whose model has no reasoning-level option, or not the level asked for, keeps its own (the debug log says so); the levels are the requested model's, which can differ from the agent's default model or be absent, as with OpenCode's local models. Without native forking, a resumed session is single-use: a sibling branch of the same conversation falls back to transcript replay instead of corrupting the shared session.
+"Emulated" means the system prompt is folded into the user turn as a `<system>` block; unsupported `thinking`/`effort` are accepted and reported in `ignored` (on `engine.complete()` and `turn()`) rather than rejected. An ACP agent whose model has no reasoning-level option, or not the level asked for, keeps its own (the debug log says so); the levels are the requested model's, which can differ from the agent's default model or be absent, as with OpenCode's local models. Without native forking, a resumed session is single-use: a sibling branch of the same conversation falls back to transcript replay instead of corrupting the shared session.
 
 Any other agent works too — add it to config with its launch command. `kind` says how to drive an id that isn't a preset: `"acp"` (the default), `"print"` for a CLI with only a non-interactive mode, or `"claude"` for another Claude Code account:
 
@@ -323,65 +270,54 @@ Any other agent works too — add it to config with its launch command. `kind` s
 
 | Command | What it does |
 |---|---|
-| `yagami start` | Start the server (`-p` port, `-H` host, `--provider <id>` default provider, `--claude <path>`, `--cors`). Add `--daemon` to run it in the background (`--log <file>` overrides the default log at `~/.config/yagami/yagami.log`) |
-| `yagami stop` | Stop the running server: SIGTERM, then SIGKILL after 5 s if it's wedged. Only ever signals the process that wrote the state file — a pid recycled after a reboot or crash is left alone |
-| `yagami status` | Show whether it's running, plus its providers, uptime, request count, and cumulative would-be API cost |
-| `yagami key` | Print the URL + API key, plus ready-to-paste `ANTHROPIC_*`/`OPENAI_*` env exports for client apps |
+| `yagami doctor` | Check every harness CLI: installed, signed in and as whom, version, and the Agent SDK ↔ `claude` build match. `--live` sends one tiny real turn (`--provider <id>` picks which) |
 | `yagami models` | List models across every installed provider (`--provider <id>` to filter), and why a provider reported none |
-| `yagami keygen` | Generate another API key and save it to the config |
-| `yagami doctor` | Check every harness CLI; `--live` sends one tiny real completion (`--provider <id>` to pick which) |
-
-Every request is logged as one line (time, status, model, duration, cost, session) to stdout — or to the log file in `--daemon` mode.
 
 ### Config
 
-`~/.config/yagami/config.json` (override dir with `YAGAMI_CONFIG_DIR`):
+Optional. `~/.config/yagami/config.json` (override the directory with `YAGAMI_CONFIG_DIR`):
 
 ```jsonc
 {
-  "host": "127.0.0.1",          // keep loopback unless you know what you're doing
-  "port": 8787,
-  "apiKeys": ["ygm_..."],
   "defaultProvider": "claude",  // provider for bare model ids
   "defaultModel": "sonnet",     // used when a request omits `model` (may be "provider:model")
-  "providers": { ... },         // see above; every preset is auto-detected when omitted
-  "cors": false
+  "providers": { ... }          // see above; every preset is auto-detected when omitted
 }
 ```
 
-Env overrides: `YAGAMI_HOST`, `YAGAMI_PORT`, `YAGAMI_API_KEY`, `YAGAMI_PROVIDER`, `YAGAMI_DEFAULT_MODEL`, `YAGAMI_CLAUDE_PATH`, `YAGAMI_CODEX_PATH`. The older `claudePath` / `claudeConfigDir` keys still work as shorthands for `providers.claude`. Library mode reads the same file (minus the server-only fields — host, port, keys), which is what keeps an embedded `Yagami` and the binary in agreement.
+Env overrides: `YAGAMI_PROVIDER`, `YAGAMI_DEFAULT_MODEL`, `YAGAMI_CLAUDE_PATH`. The older `claudePath` / `claudeConfigDir` keys still work as shorthands for `providers.claude`. Options passed to `new Yagami({ … })` win over the file.
 
-A config file that exists but isn't valid JSON is an error, not "no config": the binary refuses to start (it would otherwise save defaults plus a fresh key over your settings), and library mode warns and proceeds with auto-detection alone. Everything yagami survives on purpose — a failed model probe, a session cache it couldn't save, a host handler that threw — is reported on stderr; set `YAGAMI_DEBUG=1` to also see the expected, recoverable kind, and in library mode `setLogSink(fn)` routes all of it wherever your app logs (`setLogSink(() => {})` silences it, `setLogSink(null)` restores stderr).
+A config file that exists but isn't valid JSON is not treated as "no config": `new Yagami()` warns and proceeds with auto-detection alone. Everything yagami survives on purpose — a failed model probe, a session cache it couldn't save, a host handler that threw — is reported on stderr; set `YAGAMI_DEBUG=1` to also see the expected, recoverable kind, and `setLogSink(fn)` routes all of it wherever your app logs (`setLogSink(() => {})` silences it, `setLogSink(null)` restores stderr).
 
 ## How it works
 
-- **Engine**: each request becomes one sandboxed turn on the chosen harness. Claude runs with `tools: []`, `settingSources: []` (your CLAUDE.md/skills never leak into API completions), `strictMcpConfig: true` and `skills: []` (your claude.ai connectors and skills stay out too; only a request's own MCP servers load), `maxTurns: 1` and a deny-all permission callback — a request with server tools or MCP servers lifts the turn cap (24 and 64) and allows exactly those tools; Codex runs in its read-only sandbox with no approvals (the prompt reaches it on stdin, never as an argument, so a message that starts with `-` is a message and a long replayed transcript can't overflow the argument list); ACP agents are moved to a plan/read-only mode when they offer one — as an ACP session mode or as a `mode` config option, which is where OpenCode 2 has it — and every permission request is refused; Antigravity stays in its `default` mode, which asks before each edit or command (its plan mode plans instead of answering); Grok, which offers no such mode, runs under its own `read-only` sandbox profile (`GROK_SANDBOX`), which lets it write only to temp directories and `~/.grok`. A print-mode CLI added in config runs with exactly the flags you gave it. All of them work in a throwaway directory. The API is text-in/text-out; a leaked key can burn tokens but never edit anything on the host — though note that agents other than Claude keep their own read-only tools, so they can still *look* at that empty directory. One limit to know: refusing permission requests only holds an agent that asks. An ACP agent that offers no plan mode and that you have configured to approve everything by itself will act on that configuration; of the presets, a write attempt was checked against OpenCode (plan mode), Antigravity (refused permission) and Grok (sandbox).
-- **Dialects**: `POST /v1/messages` is native. `POST /v1/chat/completions` translates OpenAI shapes at the edge — system/developer messages fold into `system`, `image_url` parts become image blocks, streams are re-emitted as `chat.completion.chunk` events ending in `[DONE]`, and thinking output rides along as `reasoning_content`. Errors on that path come back OpenAI-shaped too. `GET /v1/models` serves one merged shape both SDKs parse.
-- **Multi-turn**: the Messages API is stateless but harness sessions aren't. yagami hashes each conversation prefix (per provider) and remembers which session produced it; a follow-up request resumes that session and sends only the new user message. Unmatched histories fall back to replaying the transcript in a single prompt, and if a cached session turns out to be gone, the stale mapping is dropped and the request transparently retries via replay. The cache persists across restarts at `~/.config/yagami/sessions.json`.
+- **Engine**: each request becomes one sandboxed turn on the chosen harness. Claude runs with `tools: []`, `settingSources: []` (your CLAUDE.md/skills never leak into API completions), `strictMcpConfig: true` and `skills: []` (your claude.ai connectors and skills stay out too; only a request's own MCP servers load), `maxTurns: 1` and a deny-all permission callback — a request with server tools or MCP servers lifts the turn cap (24 and 64) and allows exactly those tools; Codex runs in its read-only sandbox with no approvals (the prompt reaches it on stdin, never as an argument, so a message that starts with `-` is a message and a long replayed transcript can't overflow the argument list); ACP agents are moved to a plan/read-only mode when they offer one — as an ACP session mode or as a `mode` config option, which is where OpenCode 2 has it — and every permission request is refused; Antigravity stays in its `default` mode, which asks before each edit or command (its plan mode plans instead of answering); Grok, which offers no such mode, runs under its own `read-only` sandbox profile (`GROK_SANDBOX`), which lets it write only to temp directories and `~/.grok`. A print-mode CLI added in config runs with exactly the flags you gave it. All of them work in a throwaway directory. A completion is text-in/text-out and cannot edit anything on the host — though agents other than Claude keep their own read-only tools, so they can still *look* at that empty directory. One limit to know: refusing permission requests only holds an agent that asks. An ACP agent that offers no plan mode and that you have configured to approve everything by itself will act on that configuration; of the presets, a write attempt was checked against OpenCode (plan mode), Antigravity (refused permission) and Grok (sandbox).
+- **Dialects**: `messages.create` is native Anthropic. `chat.completions.create` translates OpenAI shapes at the edge — system/developer messages fold into `system`, `image_url` parts become image blocks, streams are re-emitted as `chat.completion.chunk` events, and thinking output rides along as `reasoning_content`. `models.list()` returns one merged shape both SDKs parse.
+- **Multi-turn**: the Messages API is stateless but harness sessions aren't. yagami hashes each conversation prefix (per provider) and remembers which session produced it; a follow-up request resumes that session and sends only the new user message. Unmatched histories fall back to replaying the transcript in a single prompt, and if a cached session turns out to be gone, the stale mapping is dropped and the request transparently retries via replay. The cache lives as long as the `Yagami` instance; pass `new Yagami({ sessionCache: new SessionCache({ persistPath }) })` to keep it across restarts.
 - **Streaming**: every harness's output is normalized into deltas and re-emitted as a proper Anthropic SSE sequence — `message_start` → thinking/text content blocks → `message_delta` → `message_stop` (or the OpenAI chunk sequence on the chat-completions path). Claude and ACP agents stream tokens; Codex streams per message part.
-- **Models**: `GET /v1/models` asks each installed CLI what it supports (Claude via the SDK, Codex via its app-server protocol, ACP agents via their session config, or the session model list agents like Gemini CLI still send) — probed once per process, then cached. `context_window` comes with `context_window_source`: `"requested"` (what yagami asks Claude for), `"reported"` (the harness's own list, as Grok gives it) or `"observed"` (what a finished turn on that model said). An ACP agent's reasoning levels are read per model, by selecting each one in the probe session; a model the agent won't report on is listed with its default model's levels. Library callers also receive native model metadata when reported: reasoning levels/default, input modalities, fast/auto/adaptive-thinking flags, personality and multi-agent support, service tiers, and the provider's default model. Failed probes are skipped and retried next time; a static fallback list is served only if nothing answers (`x-yagami-models-source` says which).
-- **Auth**: `x-api-key` or `Authorization: Bearer`, compared in constant time. Binds to `127.0.0.1` by default and warns loudly on anything else. Request bodies are capped at 32 MB (the real API's limit; `413` beyond it), and a port that's already taken fails `yagami start` with one line instead of a crash.
+- **Models**: `models.list()` asks each installed CLI what it supports (Claude via the SDK, Codex via its app-server protocol, ACP agents via their session config, or the session model list agents like Gemini CLI still send) — probed once per process, then cached. `context_window` comes with `context_window_source`: `"requested"` (what yagami asks Claude for), `"reported"` (the harness's own list, as Grok gives it) or `"observed"` (what a finished turn on that model said). An ACP agent's reasoning levels are read per model, by selecting each one in the probe session; a model the agent won't report on is listed with its default model's levels. Callers also receive native model metadata when reported: reasoning levels/default, input modalities, fast/auto/adaptive-thinking flags, personality and multi-agent support, service tiers, and the provider's default model. Failed probes are skipped and retried next time.
 
-Extra response headers: `x-yagami-provider`, `x-yagami-cost-usd` (what the turn would have cost at API prices, when the harness reports it), `x-yagami-session`, `x-yagami-ignored` (accepted-but-unsupported params). `/healthz` answers `{ ok, service, version }` to anyone (liveness); with a valid key it also reports the default provider, installed providers, the binary's path, uptime, request count, and the cumulative would-be cost — `yagami status` shows the same.
 
 ## Limitations
 
 - No client tool loop: custom `tools` / `tool_choice` / function calling are rejected with 400 (by design, see above), as are `tool_use`/`tool_result` content blocks and OpenAI `tool`/`function` messages. Tools reach the model only as Anthropic server tools or through the MCP connector, where they run on your MCP server inside the turn.
-- User messages may contain `text`, `image`, and `document` blocks (documents: Claude only; images: base64 sources only outside Claude); `system` and assistant messages are text-only. Thinking blocks echoed back in assistant history are dropped, not rejected. A conversation whose *history* contains images/documents can only be continued while the server that produced it still has that session cached.
+- User messages may contain `text`, `image`, and `document` blocks (documents: Claude only; images: base64 sources only outside Claude); `system` and assistant messages are text-only. Thinking blocks echoed back in assistant history are dropped, not rejected. A conversation whose *history* contains images/documents can only be continued while the `Yagami` instance that produced it still has that session cached.
 - Assistant prefill (a trailing `assistant` message) is emulated: the engine is instructed to continue from the prefill text, and the response carries only the continuation, like the real API. An accidentally repeated prefill is stripped from the reply, including mid-stream.
-- `max_tokens`, `temperature`, `top_p`, `top_k`, `stop_sequences` (and their OpenAI counterparts, plus `presence_penalty`, `seed`, `response_format`, …) are accepted but ignored (reported via `x-yagami-ignored`) — none of the CLI engines expose them. OpenAI `n` must be 1.
-- `thinking` and a yagami-extension `effort` ("low"…"max") are passed through where the harness supports them (see the provider table) and reported as ignored elsewhere. `effort` also takes a model's own levels beyond those — whatever the target model lists in `reasoning_efforts` on `GET /v1/models`, like Codex's `"ultra"`; a level outside "low"…"max" that the model doesn't list is a 400 naming the levels it does take. With no model named, the provider's default model (`is_default`) is checked. OpenAI `reasoning_effort` maps onto `effort` ("low"…"max" only).
+- `max_tokens`, `temperature`, `top_p`, `top_k`, `stop_sequences` (and their OpenAI counterparts, plus `presence_penalty`, `seed`, `response_format`, …) are accepted but ignored (reported in `ignored`) — none of the CLI engines expose them. OpenAI `n` must be 1.
+- `thinking` and a yagami-extension `effort` ("low"…"max") are passed through where the harness supports them (see the provider table) and reported as ignored elsewhere. `effort` also takes a model's own levels beyond those — whatever the target model lists in `reasoning_efforts` in `models.list()`, like Codex's `"ultra"`; a level outside "low"…"max" that the model doesn't list is a 400 naming the levels it does take. With no model named, the provider's default model (`is_default`) is checked. OpenAI `reasoning_effort` maps onto `effort` ("low"…"max" only).
 - Cost is reported only by harnesses that price their own turns (Claude, OpenCode); Codex reports token usage without cost.
 
 ## Development
 
 ```sh
 bun run typecheck && bun run test   # unit tests (no tokens spent)
-bun run smoke                       # live end-to-end through your real Claude CLI (tiny token cost)
-bun run live:providers              # live check across every installed harness (tiny token cost each)
+bun run live:providers              # messages.create, session resume and streaming on the real CLIs (tiny token cost each)
+bun run live:harnesses              # harness list, models and a turn() on each signed-in harness
+bun run live:mcp                    # the MCP connector through a streamed Claude turn
+bun run live:session                # a live Claude Code AgentSession with a real tool call
 make build                          # build dist/ only
 ```
 
 Dependencies keep themselves current. Every day Dependabot opens a PR for anything newer: the patch and minor updates come grouped into one PR, and each major update gets its own. CI (typecheck, tests, build on Linux and macOS) runs on each one. A patch or minor PR that passes merges itself. A major one waits for review. Nothing is published to npm automatically.
 
-Codex sessions preserve proposed plan documents and stream reasoning summaries as they arrive, and completed items only fill missing text. A failed resume is reported as an error; it never silently opens an empty conversation. Only one send can run at a time, including during startup. Input and permission handlers receive an abort signal when the server resolves their request, their turn stops, or the session closes; hosts should dismiss the corresponding prompt. Close and reopen a failed session with its last ID to retry.
+Codex sessions preserve proposed plan documents and stream reasoning summaries as they arrive, and completed items only fill missing text. A failed resume is reported as an error; it never silently opens an empty conversation. Only one send can run at a time, including during startup. Input and permission handlers receive an abort signal when the harness resolves their request, their turn stops, or the session closes; hosts should dismiss the corresponding prompt. Close and reopen a failed session with its last ID to retry.

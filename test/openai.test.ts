@@ -8,7 +8,6 @@ import {
 } from "../src/core/openai.js";
 import { SseSynthesizer } from "../src/core/sse.js";
 import { ApiError, type MessagesResponse } from "../src/core/types.js";
-import { createApp, type EngineLike } from "../src/server/app.js";
 
 const KEY = "ygm_testkey";
 
@@ -165,126 +164,6 @@ describe("ChatChunkTranslator", () => {
     });
     expect(translator.errored).toBe(true);
     expect(out[0]).toEqual({ error: { message: "busy", type: "overloaded_error", param: null, code: null } });
-  });
-});
-
-describe("POST /v1/chat/completions", () => {
-  function fakeEngine(overrides: Partial<EngineLike> = {}): EngineLike {
-    return {
-      executable: "/fake/claude",
-      defaultProviderId: "claude",
-      providerIds: ["claude"],
-      complete: async () => ({
-        response: RESPONSE,
-        costUsd: 0.01,
-        sessionId: "sess-1",
-        provider: "claude",
-        ignored: ["max_tokens"],
-      }),
-      stream: () => {
-        const sse = new SseSynthesizer("msg_abc", "sonnet");
-        return {
-          ignored: [],
-          provider: "claude",
-          events: (async function* () {
-            yield* sse.start();
-            yield* sse.text("pong");
-            yield* sse.finish({ input_tokens: 5, output_tokens: 2 });
-          })(),
-        };
-      },
-      listModels: async () => [{ id: "sonnet", display_name: "Sonnet" }],
-      ...overrides,
-    };
-  }
-
-  function post(app: ReturnType<typeof createApp>, body: unknown, key: string | null = KEY) {
-    return app.request("/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        ...(key ? { authorization: `Bearer ${key}` } : {}),
-      },
-      body: JSON.stringify(body),
-    });
-  }
-
-  const BASIC = { model: "sonnet", messages: [{ role: "user", content: "ping" }] };
-
-  it("rejects a missing key with an OpenAI-shaped 401", async () => {
-    const app = createApp({ engine: fakeEngine(), apiKeys: [KEY] });
-    const res = await post(app, BASIC, null);
-    expect(res.status).toBe(401);
-    const body = (await res.json()) as { error: { message: string; type: string } };
-    expect(body.error.type).toBe("authentication_error");
-    expect(body).not.toHaveProperty("type"); // no Anthropic top-level "error" marker
-  });
-
-  it("returns an OpenAI chat.completion with yagami meta headers", async () => {
-    const app = createApp({ engine: fakeEngine(), apiKeys: [KEY] });
-    const res = await post(app, { ...BASIC, seed: 3 });
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as { object: string; choices: Array<{ message: { content: string } }> };
-    expect(body.object).toBe("chat.completion");
-    expect(body.choices[0]!.message.content).toBe("pong");
-    expect(res.headers.get("x-yagami-provider")).toBe("claude");
-    expect(res.headers.get("x-yagami-ignored")).toBe("max_tokens,seed");
-    expect(res.headers.get("x-yagami-cost-usd")).toBe("0.010000");
-  });
-
-  it("maps engine errors to OpenAI-shaped bodies", async () => {
-    const app = createApp({
-      engine: fakeEngine({
-        complete: async () => {
-          throw new ApiError(400, "invalid_request_error", "bad thing");
-        },
-      }),
-      apiKeys: [KEY],
-    });
-    const res = await post(app, BASIC);
-    expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({
-      error: { message: "bad thing", type: "invalid_request_error", param: null, code: null },
-    });
-  });
-
-  it("streams OpenAI chunks and ends with [DONE]", async () => {
-    const app = createApp({ engine: fakeEngine(), apiKeys: [KEY] });
-    const res = await post(app, { ...BASIC, stream: true });
-    expect(res.status).toBe(200);
-    expect(res.headers.get("content-type")).toContain("text/event-stream");
-    const text = await res.text();
-    const payloads = text
-      .split("\n")
-      .filter((line) => line.startsWith("data: "))
-      .map((line) => line.slice("data: ".length));
-    expect(payloads[payloads.length - 1]).toBe("[DONE]");
-    const chunks = payloads.slice(0, -1).map((p) => JSON.parse(p) as ChatCompletionChunk);
-    expect(chunks[0]!.object).toBe("chat.completion.chunk");
-    expect(chunks[0]!.choices[0]!.delta.role).toBe("assistant");
-    const content = chunks.map((c) => c.choices[0]?.delta.content ?? "").join("");
-    expect(content).toBe("pong");
-    expect(chunks[chunks.length - 1]!.choices[0]!.finish_reason).toBe("stop");
-  });
-
-  it("serves /v1/models in the merged Anthropic+OpenAI shape", async () => {
-    const app = createApp({ engine: fakeEngine(), apiKeys: [KEY] });
-    const res = await app.request("/v1/models", { headers: { authorization: `Bearer ${KEY}` } });
-    expect(res.status).toBe(200);
-    const body = (await res.json()) as {
-      object: string;
-      has_more: boolean;
-      data: Array<{ id: string; type: string; object: string; owned_by: string; display_name: string }>;
-    };
-    expect(body.object).toBe("list");
-    expect(body.has_more).toBe(false);
-    expect(body.data[0]).toMatchObject({
-      id: "sonnet",
-      type: "model",
-      object: "model",
-      owned_by: "yagami",
-      display_name: "Sonnet",
-    });
   });
 });
 
