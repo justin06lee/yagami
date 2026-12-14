@@ -373,6 +373,11 @@ describe("ClaudeProvider MCP delivery", () => {
     const [first] = await mcpTurn(fakeCli("2.1.0"));
     expect(first.mcpServersDelivery).toBe("argv");
   });
+  it("lifts the turn cap to 64 while MCP servers are connected", async () => {
+    const [first] = await mcpTurn(fakeCli("9.9.999"));
+    expect(first.maxTurns).toBe(64);
+    expect(Object.keys(first.mcpServers)).toEqual(["editor"]);
+  });
   it("leaves delivery unset on a turn without MCP servers", async () => {
     queryMock.mockImplementation(() => sdkRun());
     await collect(new ClaudeProvider({ path: fakeCli("9.9.999") }).run({ prompt: "ping" }));

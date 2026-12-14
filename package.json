@@ -1,7 +1,7 @@
 {
   "name": "@justin06lee/yagami",
   "version": "0.18.0",
-  "description": "Self-hosted Anthropic- and OpenAI-compatible API backed by your signed-in coding-agent CLIs, plus a zero-config library for driving them from your own apps — no API keys needed.",
+  "description": "A zero-config library that drives your signed-in coding-agent CLIs (Claude Code, Codex, ACP agents) from your own app through Anthropic- and OpenAI-shaped calls — no API keys, no server.",
   "type": "module",
   "license": "MIT",
   "author": "justin06lee",
@@ -15,10 +15,6 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
-    },
-    "./server": {
-      "types": "./dist/server.d.ts",
-      "default": "./dist/server.js"
     }
   },
   "files": [
@@ -26,24 +22,23 @@
   ],
   "scripts": {
     "build": "tsup",
-    "dev": "tsx src/cli.ts start",
+    "dev": "tsx src/cli.ts doctor",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "smoke": "tsx scripts/smoke.ts",
     "live:providers": "tsx scripts/live-providers.ts",
     "live:session": "tsx scripts/live-session.ts",
     "live:harnesses": "tsx scripts/live-harnesses.ts",
     "prepack": "bun run build",
-    "prepublishOnly": "bun run typecheck && bun run test"
+    "prepublishOnly": "bun run typecheck && bun run test",
+    "live:mcp": "tsx scripts/live-mcp.ts"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "^2.13.1",
     "@anthropic-ai/claude-agent-sdk": "^0.3.339",
-    "@hono/node-server": "^2.1.11",
-    "commander": "^15.1.0",
-    "hono": "^4.13.23"
+    "commander": "^15.1.0"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@types/node": "^26.6.6",
     "tsup": "^9.0.0",
     "tsx": "^4.23.15",
@@ -70,9 +65,6 @@
     "acp",
     "agent-client-protocol",
     "llm",
-    "api",
-    "proxy",
-    "self-hosted",
     "messages-api",
     "coding-agent"
   ]

@@ -1,8 +1,6 @@
 /**
- * yagami — your signed-in coding-agent CLIs as an Anthropic/OpenAI-compatible
- * backend.
- *
- * Library mode (embed in your own app — no HTTP server, no URL, no API key):
+ * yagami — your signed-in coding-agent CLIs, driven from your own app through
+ * Anthropic- and OpenAI-shaped calls. No server, no URL, no API key:
  *   - `Yagami` — zero-config client mirroring the Anthropic and OpenAI SDK
  *     surfaces (`messages.create`, `chat.completions.create`, `models.list`),
  *     synced with the host machine's yagami config.
@@ -10,7 +8,7 @@
  *   - `claudeCodeSession` / `AgentSession` — full agentic Claude Code
  *     sessions (tools and all) for building UIs on top of Claude Code.
  *
- * Server mode lives in `yagami/server` (or the `yagami` CLI).
+ * The `yagami` CLI only checks the host: `yagami doctor`, `yagami models`.
  */
 
 export {
