@@ -13,7 +13,7 @@
 
 yagami does the T3-Code trick, generalized: it drives the coding-agent CLIs you already installed and logged into — Claude Code through the Agent SDK (`pathToClaudeCodeExecutable`), Codex through `codex exec`, and OpenCode, Gemini CLI, Copilot, Cursor, Qwen Code, Kimi, Goose and the rest of the [ACP registry](https://agentclientprotocol.com) through the Agent Client Protocol. No API keys from any vendor, no separate auth — each spawned engine uses the same login your terminal sessions do.
 
-It is a library for an app running on the machine with the signed-in CLIs: `new Yagami()` finds them itself. There is no server, no URL, no key and nothing to configure. (Up to 0.17 yagami also had an HTTP server mode; it was removed in 0.18.)
+It is a library for an app running on the machine with the signed-in CLIs: `new Yagami()` finds them itself. There is no server, no URL, no key and nothing to configure. (Up to 0.18 yagami also had an HTTP server mode; it was removed in 0.19.)
 
 > **Personal use only.** This exists so *you* can drive *your own tools* with *your own subscriptions*. Offering subscription-backed access to other people is against every one of these vendors' terms.
 
