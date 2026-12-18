@@ -274,15 +274,23 @@ export class CodexProvider implements SessionProvider {
    */
   async limits(): Promise<PlanUsage | undefined> {
     try {
-      return parseCodexRateLimits(await this.appServerRequest("account/rateLimits/read", {}));
+      // account/read with refreshToken has Codex refresh its own lapsed
+      // access token first; the rate-limit read alone answers 401 then
+      const [, limits] = await this.appServerRequests([
+        ["account/read", { refreshToken: true }],
+        ["account/rateLimits/read", {}],
+      ]);
+      return parseCodexRateLimits(limits);
     } catch (err) {
       debug("codex", "could not read rate limits", err);
       return undefined;
     }
   }
 
-  /** One request to a short-lived `codex app-server`, after the handshake. */
-  private appServerRequest(method: string, params: unknown, timeoutMs = 15_000): Promise<unknown> {
+  /** Requests, in order, to a short-lived `codex app-server` after the handshake; their results in order. */
+  private appServerRequests(calls: Array<[string, unknown]>, timeoutMs = 20_000): Promise<unknown[]> {
+    const method = calls.map(([m]) => m).join(", ");
+    const results: unknown[] = [];
     return new Promise((resolve, reject) => {
       const child = spawn(this.executable, ["app-server"], { env: this.env, stdio: ["pipe", "pipe", "pipe"] });
       let stderr = "";
@@ -307,12 +315,21 @@ export class CodexProvider implements SessionProvider {
         } catch {
           return;
         }
+        const send = (i: number) => {
+          const [m, p] = calls[i]!;
+          child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: i + 2, method: m, params: p })}\n`);
+        };
         if (msg.id === 1) {
           child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "initialized", params: {} })}\n`);
-          child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method, params })}\n`);
-        } else if (msg.id === 2) {
-          if (msg.error) finish(() => reject(new ProviderError(this.id, msg.error?.message ?? `${method} failed`)));
-          else finish(() => resolve(msg.result));
+          send(0);
+        } else if (typeof msg.id === "number" && msg.id >= 2 && msg.id - 2 === results.length) {
+          if (msg.error) {
+            finish(() => reject(new ProviderError(this.id, msg.error?.message ?? `${calls[results.length]![0]} failed`)));
+            return;
+          }
+          results.push(msg.result);
+          if (results.length === calls.length) finish(() => resolve(results));
+          else send(results.length);
         }
       });
       child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { clientInfo: { name: "yagami", title: "yagami", version: VERSION } } })}\n`);
