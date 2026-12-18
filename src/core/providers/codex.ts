@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawnCli, spawnCliSync } from "../launch.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -174,7 +174,7 @@ export class CodexProvider implements SessionProvider {
   /** Ask the app-server protocol for the model catalog (no tokens spent). */
   listModels(): Promise<EngineModel[]> {
     return new Promise<EngineModel[]>((resolve, reject) => {
-      const child = spawn(this.executable, ["app-server"], { env: this.env, stdio: ["pipe", "pipe", "pipe"] });
+      const child = spawnCli(this.executable, ["app-server"], { env: this.env, stdio: ["pipe", "pipe", "pipe"] });
       let stderr = "";
       let settled = false;
       const finish = (fn: () => void) => {
@@ -292,7 +292,7 @@ export class CodexProvider implements SessionProvider {
     const method = calls.map(([m]) => m).join(", ");
     const results: unknown[] = [];
     return new Promise((resolve, reject) => {
-      const child = spawn(this.executable, ["app-server"], { env: this.env, stdio: ["pipe", "pipe", "pipe"] });
+      const child = spawnCli(this.executable, ["app-server"], { env: this.env, stdio: ["pipe", "pipe", "pipe"] });
       let stderr = "";
       let settled = false;
       const finish = (fn: () => void) => {
@@ -348,7 +348,7 @@ export class CodexProvider implements SessionProvider {
 
   async version(): Promise<string | undefined> {
     try {
-      const out = spawnSync(this.executable, ["--version"], { encoding: "utf8", timeout: 10_000 });
+      const out = spawnCliSync(this.executable, ["--version"], { encoding: "utf8", timeout: 10_000 });
       return out.stdout?.trim().split("\n")[0] || undefined;
     } catch {
       return undefined;

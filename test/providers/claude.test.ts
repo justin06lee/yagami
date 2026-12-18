@@ -1,3 +1,4 @@
+import { fakeCli } from "../helpers/fakeCli.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { queryMock } = vi.hoisted(() => ({ queryMock: vi.fn() }));
@@ -285,33 +286,35 @@ describe("ClaudeProvider accounts", () => {
   it("is its own provider under its own id, with a login command for that account", () => {
     const personal = new ClaudeProvider({ path: FAKE_CLAUDE, id: "claude-personal", label: "Claude Code (personal)", configDir: "~/.claude-personal" });
     expect(personal).toMatchObject({ id: "claude-personal", label: "Claude Code (personal)" });
-    expect(personal.loginCommand).toBe(`CLAUDE_CONFIG_DIR=${path.join(os.homedir(), ".claude-personal")} claude auth login`);
+    const dir = path.join(os.homedir(), ".claude-personal");
+    expect(personal.loginCommand).toBe(
+      process.platform === "win32" ? `$env:CLAUDE_CONFIG_DIR="${dir}"; claude auth login` : `CLAUDE_CONFIG_DIR=${dir} claude auth login`,
+    );
     expect(new ClaudeProvider({ path: FAKE_CLAUDE, configDir: "~/.claude" }).loginCommand).toBe("claude auth login");
   });
 });
 
 describe("ClaudeProvider.status", () => {
   /** A stand-in `claude` that answers `auth status --json` with `body`. */
-  const fakeCli = (body: string): string => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yagami-claude-"));
-    const file = path.join(dir, "claude");
-    fs.writeFileSync(file, `#!/bin/sh\n[ "$1 $2 $3" = "auth status --json" ] || exit 9\ncat <<EOF\n${body}\nEOF\n`, { mode: 0o755 });
-    return file;
-  };
+  const authCli = (body: string): string =>
+    fakeCli(
+      "claude",
+      `if (process.argv.slice(2, 5).join(" ") !== "auth status --json") process.exit(9);\nconsole.log(${JSON.stringify(body)}.replace("$CLAUDE_CONFIG_DIR", JSON.stringify(process.env.CLAUDE_CONFIG_DIR ?? "").slice(1, -1)));`,
+    );
 
   it("asks the CLI whether the account is signed in", async () => {
-    const signedIn = new ClaudeProvider({ path: fakeCli('{"loggedIn": true, "email": "me@example.com", "subscriptionType": "max"}') });
+    const signedIn = new ClaudeProvider({ path: authCli('{"loggedIn": true, "email": "me@example.com", "subscriptionType": "max"}') });
     expect(await signedIn.status()).toEqual({ signedIn: true, account: "me@example.com", plan: "max" });
-    expect(await new ClaudeProvider({ path: fakeCli('{"loggedIn": false, "authMethod": "none"}') }).status()).toEqual({ signedIn: false });
+    expect(await new ClaudeProvider({ path: authCli('{"loggedIn": false, "authMethod": "none"}') }).status()).toEqual({ signedIn: false });
   });
 
   it("asks about the account it was given", async () => {
-    const p = new ClaudeProvider({ path: fakeCli('{"loggedIn": true, "email": "$CLAUDE_CONFIG_DIR"}'), configDir: "/tmp/other-account" });
-    expect(await p.status()).toMatchObject({ signedIn: true, account: "/tmp/other-account" });
+    const p = new ClaudeProvider({ path: authCli('{"loggedIn": true, "email": "$CLAUDE_CONFIG_DIR"}'), configDir: "/tmp/other-account" });
+    expect(await p.status()).toMatchObject({ signedIn: true, account: path.resolve("/tmp/other-account") });
   });
 
   it("cannot tell with a CLI that has no such command", async () => {
-    const status = await new ClaudeProvider({ path: fakeCli("error: unknown command 'auth'") }).status();
+    const status = await new ClaudeProvider({ path: authCli("error: unknown command 'auth'") }).status();
     expect(status.signedIn).toBeUndefined();
     expect(status.detail).toMatch(/unknown command/);
   });
@@ -375,12 +378,7 @@ describe("ClaudeProvider.listModels", () => {
 });
 
 describe("ClaudeProvider MCP delivery", () => {
-  const fakeCli = (version: string) => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yagami-claude-"));
-    const bin = path.join(dir, "claude");
-    fs.writeFileSync(bin, `#!/bin/sh\necho "${version} (Claude Code)"\n`, { mode: 0o755 });
-    return bin;
-  };
+  const versionCli = (version: string) => fakeCli("claude", `console.log(${JSON.stringify(`${version} (Claude Code)`)});`);
   const mcpTurn = async (cli: string) => {
     queryMock.mockImplementation(() => sdkRun());
     const p = new ClaudeProvider({ path: cli });
@@ -390,22 +388,22 @@ describe("ClaudeProvider MCP delivery", () => {
   };
 
   it("sends a request's MCP servers over stdin when the CLI is at least the SDK's build", async () => {
-    const [first, second] = await mcpTurn(fakeCli("9.9.999"));
+    const [first, second] = await mcpTurn(versionCli("9.9.999"));
     expect(first.mcpServersDelivery).toBe("initialize");
     expect(second.mcpServersDelivery).toBe("initialize");
   });
   it("stays on the command line for an older CLI, which would refuse the option", async () => {
-    const [first] = await mcpTurn(fakeCli("2.1.0"));
+    const [first] = await mcpTurn(versionCli("2.1.0"));
     expect(first.mcpServersDelivery).toBe("argv");
   });
   it("lifts the turn cap to 64 while MCP servers are connected", async () => {
-    const [first] = await mcpTurn(fakeCli("9.9.999"));
+    const [first] = await mcpTurn(versionCli("9.9.999"));
     expect(first.maxTurns).toBe(64);
     expect(Object.keys(first.mcpServers)).toEqual(["editor"]);
   });
   it("leaves delivery unset on a turn without MCP servers", async () => {
     queryMock.mockImplementation(() => sdkRun());
-    await collect(new ClaudeProvider({ path: fakeCli("9.9.999") }).run({ prompt: "ping" }));
+    await collect(new ClaudeProvider({ path: versionCli("9.9.999") }).run({ prompt: "ping" }));
     expect(queryMock.mock.calls[0]![0].options.mcpServersDelivery).toBeUndefined();
   });
   it("compares dotted versions numerically", () => {

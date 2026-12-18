@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawnCli, spawnCliSync } from "../launch.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -106,7 +106,7 @@ export class PrintProvider implements Provider {
   async *run(req: TurnRequest): AsyncGenerator<TurnEvent, void, undefined> {
     const { args, stdin } = this.buildArgs(req);
     const queue = new AsyncQueue<TurnEvent>();
-    const child = spawn(this.executable, args, {
+    const child = spawnCli(this.executable, args, {
       cwd: this.workDir,
       // a CLI that finds no terminal has no reason to colour or page its output
       env: { ...this.env, NO_COLOR: "1", TERM: "dumb" },
@@ -163,7 +163,7 @@ export class PrintProvider implements Provider {
 
   async version(): Promise<string | undefined> {
     try {
-      const out = spawnSync(this.executable, ["--version"], { encoding: "utf8", timeout: 10_000 });
+      const out = spawnCliSync(this.executable, ["--version"], { encoding: "utf8", timeout: 10_000 });
       return out.stdout?.trim().split("\n")[0] || undefined;
     } catch {
       return undefined;

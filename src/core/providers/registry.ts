@@ -197,7 +197,7 @@ export function createProvider(id: string, entry: ProviderConfigEntry = {}, comm
     loginCommand: entry.loginCommand ?? preset?.loginCommand ?? `${command} (sign in per its docs)`,
     installHint: entry.installHint ?? preset?.installHint ?? `Install \`${command}\`.`,
     ...(common.workDir ? { workDir: common.workDir } : {}),
-    ...(preset?.agentOnly || AGENT_ONLY_COMMANDS.has(path.basename(entry.path ?? command)) ? { agentOnly: true } : {}),
+    ...(preset?.agentOnly || AGENT_ONLY_COMMANDS.has(path.basename(entry.path ?? command).replace(/\.(exe|cmd|bat|com)$/i, "")) ? { agentOnly: true } : {}),
   };
   if (kind === "print") {
     const modelArgs = entry.modelArgs ?? preset?.modelArgs;

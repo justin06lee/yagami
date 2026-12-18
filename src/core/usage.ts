@@ -10,7 +10,7 @@
  * resets in epoch seconds). `toUsageLimits` turns that into the shape usage
  * gauges draw: percentages 0–100 and resets in epoch milliseconds.
  */
-import { execFile, spawn } from "node:child_process";
+import { execFileCli, spawnCli } from "./launch.js";
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -162,7 +162,7 @@ export function windowForMinutes(mins: number | undefined): { window: string; la
 /** Run a CLI and hand back stdout; null when it fails or times out. */
 export function runCli(cli: string, args: string[], timeoutMs = 15_000, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
   return new Promise((resolve) => {
-    execFile(cli, args, { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, env }, (err, stdout) => {
+    execFileCli(cli, args, { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, env }, (err, stdout) => {
       if (err) {
         debug("usage", `${path.basename(cli)} ${args.join(" ")} failed`, err);
         resolve(null);
@@ -425,7 +425,7 @@ export function parseOpenCodeLimits(body: unknown): PlanUsage | undefined {
 export function readOpenCodeLimits(cli: string, timeoutMs = 20_000): Promise<PlanUsage | undefined> {
   return new Promise((resolve) => {
     const password = randomBytes(24).toString("base64url");
-    const child = spawn(cli, ["serve", "--port", "0", "--hostname", "127.0.0.1"], {
+    const child = spawnCli(cli, ["serve", "--port", "0", "--hostname", "127.0.0.1"], {
       env: { ...process.env, OPENCODE_SERVER_PASSWORD: password },
       stdio: ["ignore", "pipe", "pipe"],
     });

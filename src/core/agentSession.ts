@@ -9,6 +9,7 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 import { claudeLongContextModel, claudeResultContextWindow } from "./claudeModels.js";
 import { resolveClaudeExecutable } from "./executable.js";
+import { claudeSdkExecutable } from "./launch.js";
 import { classifyProviderFailure, ProviderError } from "./errors.js";
 import { settingSourcesFor, type Parity } from "./parity.js";
 import { PermissionAdapter, type PermissionHandler, type PermissionAdapterOptions } from "./permission.js";
@@ -83,7 +84,7 @@ export class AgentSession implements AsyncIterable<SDKMessage> {
       ...options.options,
       model: claudeLongContextModel(options.options?.model ?? options.model ?? ""),
       ...(canUseTool ? { canUseTool } : {}),
-      pathToClaudeCodeExecutable: this.claudePath,
+      ...claudeSdkExecutable(this.claudePath),
       env: {
         ...process.env,
         CLAUDE_AGENT_SDK_CLIENT_APP: `${this.appName}/${VERSION}`,

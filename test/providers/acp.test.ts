@@ -1,3 +1,5 @@
+import * as os from "node:os";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import type { AcpConnection, AcpHandlers } from "../../src/core/providers/acp.js";
 import { AcpProvider, acpMcpServers, rejectOption } from "../../src/core/providers/acp.js";
@@ -802,11 +804,11 @@ describe("AcpProvider.openSession", () => {
 
 describe("AcpProvider over a real ACP connection", () => {
   it("answers an agent's elicitation through the SDK's client handler", async () => {
-    const agent = new URL("../fixtures/acp-elicit-agent.mjs", import.meta.url).pathname;
+    const agent = fileURLToPath(new URL("../fixtures/acp-elicit-agent.mjs", import.meta.url));
     const p = new AcpProvider({ id: "wire", label: "Wire", command: process.execPath, path: process.execPath, args: [agent] });
     const requests: Array<Record<string, unknown>> = [];
     const s = p.openSession({
-      cwd: "/tmp",
+      cwd: os.tmpdir(),
       permissions: { decide: async () => "deny" },
       input: {
         respond: async (request: Record<string, unknown>) => {
@@ -822,7 +824,7 @@ describe("AcpProvider over a real ACP connection", () => {
   }, 20_000);
 
   it("carries a session's models and a turn's usage and context size over the wire", async () => {
-    const agent = new URL("../fixtures/acp-elicit-agent.mjs", import.meta.url).pathname;
+    const agent = fileURLToPath(new URL("../fixtures/acp-elicit-agent.mjs", import.meta.url));
     const p = new AcpProvider({ id: "wire", label: "Wire", command: process.execPath, path: process.execPath, args: [agent] });
     expect((await p.listModels()).map((m) => m.id)).toEqual(["m1"]);
     const events = await collect(p.run({ prompt: "ping" }));

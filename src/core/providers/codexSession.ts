@@ -1,4 +1,5 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { spawnCli } from "../launch.js";
 import * as readline from "node:readline";
 import { AuthRequiredError, classifyProviderFailure, looksLikeAuthFailure, ProviderError, UsageLimitError } from "../errors.js";
 import { declineInput, elicitationRequest, elicitationResponse } from "../interaction.js";
@@ -202,7 +203,7 @@ export class CodexAgentSession implements ProviderSession {
 
   private async open(): Promise<void> {
     const { executable, env, options } = this.config;
-    const child = spawn(executable, ["app-server"], {
+    const child = spawnCli(executable, ["app-server"], {
       cwd: options.cwd,
       env,
       stdio: ["pipe", "pipe", "pipe"],

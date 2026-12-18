@@ -1,4 +1,5 @@
-import { execFile, execFileSync, spawnSync, type ChildProcess } from "node:child_process";
+import { execFileSync, spawnSync, type ChildProcess } from "node:child_process";
+import { execFileCli } from "../launch.js";
 import { debug } from "../log.js";
 
 /**
@@ -75,7 +76,7 @@ export function killTree(child: ChildProcess | undefined | null, graceMs = GRACE
   ending.add(child);
   const pid = child.pid;
   if (process.platform === "win32") {
-    spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore" });
+    spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
     return;
   }
   // listed before anything is signalled: once the top exits, its children
@@ -106,15 +107,21 @@ export function runCommand(
   options: { env?: NodeJS.ProcessEnv; cwd?: string; timeoutMs?: number } = {},
 ): Promise<CommandResult> {
   return new Promise((resolve) => {
-    const child = execFile(
-      command,
-      args,
-      { env: options.env, cwd: options.cwd, timeout: options.timeoutMs ?? 10_000, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 },
-      (err, stdout, stderr) => {
-        const code = err ? (typeof (err as { code?: unknown }).code === "number" ? ((err as { code: number }).code) : undefined) : 0;
-        resolve({ code, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
-      },
-    );
+    let child: ChildProcess;
+    try {
+      child = execFileCli(
+        command,
+        args,
+        { env: options.env, cwd: options.cwd, timeout: options.timeoutMs ?? 10_000, maxBuffer: 4 * 1024 * 1024 },
+        (err, stdout, stderr) => {
+          const code = err ? (typeof (err as { code?: unknown }).code === "number" ? ((err as { code: number }).code) : undefined) : 0;
+          resolve({ code, stdout, stderr });
+        },
+      );
+    } catch (err) {
+      resolve({ code: undefined, stdout: "", stderr: err instanceof Error ? err.message : String(err) });
+      return;
+    }
     // a status command that waits on a terminal must not wait on ours
     child.stdin?.end();
   });
