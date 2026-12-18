@@ -8,6 +8,7 @@ import { classifyProviderFailure, ProviderError } from "../errors.js";
 import { debug } from "../log.js";
 import type { EngineModel } from "../models.js";
 import type {
+  PlanUsage,
   Provider,
   ProviderCapabilities,
   ProviderStatus,
@@ -20,6 +21,7 @@ import type {
 import type { ContentBlockParam, Usage } from "../types.js";
 import { CodexAgentSession } from "./codexSession.js";
 import { spawnJsonl } from "./jsonl.js";
+import { parseCodexRateLimits } from "../usage.js";
 import { killTree, runCommand } from "./process.js";
 import { VERSION } from "../../version.js";
 
@@ -263,6 +265,57 @@ export class CodexProvider implements SessionProvider {
           params: { clientInfo: { name: "yagami", title: "yagami", version: VERSION } },
         })}\n`,
       );
+    });
+  }
+
+  /**
+   * The account's rate-limit windows, from the app-server's own
+   * `account/rateLimits/read` — what the TUI's /status shows. No model call.
+   */
+  async limits(): Promise<PlanUsage | undefined> {
+    try {
+      return parseCodexRateLimits(await this.appServerRequest("account/rateLimits/read", {}));
+    } catch (err) {
+      debug("codex", "could not read rate limits", err);
+      return undefined;
+    }
+  }
+
+  /** One request to a short-lived `codex app-server`, after the handshake. */
+  private appServerRequest(method: string, params: unknown, timeoutMs = 15_000): Promise<unknown> {
+    return new Promise((resolve, reject) => {
+      const child = spawn(this.executable, ["app-server"], { env: this.env, stdio: ["pipe", "pipe", "pipe"] });
+      let stderr = "";
+      let settled = false;
+      const finish = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        killTree(child);
+        fn();
+      };
+      const timer = setTimeout(() => finish(() => reject(new ProviderError(this.id, `timed out on ${method} via app-server`))), timeoutMs);
+      timer.unref?.();
+      child.stderr.on("data", (d: Buffer) => (stderr += d.toString()));
+      child.stdin.on("error", (err) => debug("codex", "app-server closed its stdin early", err));
+      child.on("error", (err) => finish(() => reject(classifyProviderFailure(this.id, this.loginCommand, err))));
+      child.on("close", () => finish(() => reject(classifyProviderFailure(this.id, this.loginCommand, new Error(stderr.trim() || "app-server exited")))));
+      readline.createInterface({ input: child.stdout }).on("line", (line) => {
+        let msg: { id?: number; result?: unknown; error?: { message?: string } };
+        try {
+          msg = JSON.parse(line);
+        } catch {
+          return;
+        }
+        if (msg.id === 1) {
+          child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "initialized", params: {} })}\n`);
+          child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method, params })}\n`);
+        } else if (msg.id === 2) {
+          if (msg.error) finish(() => reject(new ProviderError(this.id, msg.error?.message ?? `${method} failed`)));
+          else finish(() => resolve(msg.result));
+        }
+      });
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { clientInfo: { name: "yagami", title: "yagami", version: VERSION } } })}\n`);
     });
   }
 

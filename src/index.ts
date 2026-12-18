@@ -143,3 +143,6 @@ export {
 } from "./core/types.js";
 export { resolveMcpServers, parseMcpToolName, mcpToolAllowed, type McpServerSpec, type ResolvedMcp } from "./core/mcp.js";
 export { VERSION } from "./version.js";
+
+// plan windows, in the shape usage gauges draw
+export { toUsageLimits, type UsageLimits, type UsageGroup, type UsageWindow } from "./core/usage.js";

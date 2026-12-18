@@ -11,6 +11,7 @@
  */
 
 import { YagamiEngine, type EngineOptions } from "./engine.js";
+import type { UsageLimits } from "./usage.js";
 import { YagamiError } from "./errors.js";
 import type { Harness } from "./harnesses.js";
 import { loadHostEngineConfig } from "./hostConfig.js";
@@ -164,6 +165,21 @@ export class Yagami {
    */
   limits(harness?: string): Promise<PlanUsage | undefined> {
     return this.engine.limits(harness);
+  }
+
+  /**
+   * A harness's plan windows as usage gauges draw them — `fiveHour`,
+   * `weekly`, a `scoped` window, per-pool `groups` and every `windows`
+   * entry, percent 0–100 and resets in epoch ms. Null where the harness
+   * reports none. Readings are reused for a minute (`maxAgeMs`).
+   */
+  usageLimits(harness?: string, options: { maxAgeMs?: number } = {}): Promise<UsageLimits | null> {
+    return this.engine.usageLimits(harness, options);
+  }
+
+  /** `usageLimits` for every available harness at once, keyed by harness id. */
+  usageLimitsAll(options: { maxAgeMs?: number } = {}): Promise<Record<string, UsageLimits>> {
+    return this.engine.usageLimitsAll(options);
   }
 
   /**

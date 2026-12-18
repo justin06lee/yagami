@@ -42,12 +42,14 @@ import {
   UsageLimitError,
   YagamiError,
 } from "../errors.js";
+import { parseAntigravityUsage, parseGrokUsage, parseMuseUsage, parseVibeAccount, readKimiUsage, readOpenCodeLimits, runCli } from "../usage.js";
 import { declineInput, elicitationRequest, elicitationResponse } from "../interaction.js";
 import { debug } from "../log.js";
 import type { EngineModel } from "../models.js";
 import type { McpServerSpec } from "../mcp.js";
 import type {
   AgentEvent,
+  PlanUsage,
   Provider,
   ProviderCapabilities,
   ProviderStatus,
@@ -71,6 +73,13 @@ export interface AcpHandlers {
   onPermission?: (p: RequestPermissionRequest) => Promise<RequestPermissionResponse>;
   onInput?: (p: CreateElicitationRequest) => Promise<CreateElicitationResponse>;
 }
+
+/**
+ * Where an ACP harness reports its plan windows: an ACP extension method
+ * (grok, vibe), its own CLI (antigravity, muse), its local server
+ * (opencode), or its quota API on the stored sign-in (kimi).
+ */
+export type AcpUsageSource = "grok" | "vibe" | "kimi" | "muse" | "antigravity" | "opencode";
 
 /** The agent-side calls yagami makes over a connection. */
 export interface AcpAgent {
@@ -121,6 +130,8 @@ export interface AcpProviderOptions {
   modelConfigId?: string;
   /** Agent use only, never the model API (see ProviderCapabilities.agentOnly). */
   agentOnly?: boolean;
+  /** Where the agent reports its plan windows; omitted, `limits()` has none. */
+  usage?: AcpUsageSource;
   /** Accepts streamable-HTTP MCP servers in newSession/resumeSession even if omitted from initialize.mcpCapabilities. */
   httpMcp?: boolean;
   /** Advertises native system-prompt append (e.g. Antigravity's `_meta.antigravity.systemPrompt.append`). */
@@ -246,6 +257,7 @@ export class AcpProvider implements SessionProvider {
     this.appName = options.appName ?? "yagami";
     this.modelConfigId = options.modelConfigId ?? "model";
     if (options.agentOnly) this.capabilities.agentOnly = true;
+    this.usageSource = options.usage;
     this.connectImpl = options.connect ?? ((cwd) => this.spawnConnection(cwd, this.turnEnv));
     this.connectSession = options.connect ?? ((cwd, extraArgs) => this.spawnConnection(cwd, this.env, extraArgs));
     this.handshakeTimeoutMs = options.handshakeTimeoutMs ?? HANDSHAKE_TIMEOUT_MS;
@@ -708,6 +720,62 @@ export class AcpProvider implements SessionProvider {
    * needs a login refuses the session (ACP's auth-required error), and no
    * model is asked anything either way.
    */
+  private readonly usageSource: AcpUsageSource | undefined;
+
+  /** The plan's windows as the agent reports them, no model call; undefined where it reports none. */
+  async limits(): Promise<PlanUsage | undefined> {
+    switch (this.usageSource) {
+      case "antigravity":
+        return parseAntigravityUsage(await runCli(this.executable, ["usage", "--json"]));
+      case "muse":
+        return parseMuseUsage(await runCli(this.executable, ["usage", "--json"]));
+      case "kimi":
+        return readKimiUsage();
+      case "opencode":
+        return readOpenCodeLimits(this.executable);
+      case "grok":
+        return this.extensionUsage(async (conn) => parseGrokUsage(await conn.agent.request("_x.ai/account/usage", {})));
+      case "vibe":
+        return this.extensionUsage(async (conn) => {
+          const { sessionId } = await conn.agent.newSession({ cwd: this.workDir, mcpServers: [] });
+          return parseVibeAccount(await conn.agent.request("_account/read", { sessionId }));
+        });
+      default:
+        return undefined;
+    }
+  }
+
+  /** Ask an ACP extension method on a short-lived connection, closed whatever happens. */
+  private async extensionUsage(ask: (conn: AcpConnection) => Promise<PlanUsage | undefined>): Promise<PlanUsage | undefined> {
+    let conn: AcpConnection | undefined;
+    let over = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const run = async () => {
+      conn = await this.connectSession(this.workDir);
+      if (over) {
+        conn.close();
+        return undefined;
+      }
+      return ask(conn);
+    };
+    try {
+      return await Promise.race([
+        run(),
+        new Promise<undefined>((resolve) => {
+          timer = setTimeout(() => resolve(undefined), this.probeTimeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+    } catch (err) {
+      debug(this.id, `${this.label} did not report its plan usage`, err);
+      return undefined;
+    } finally {
+      over = true;
+      if (timer) clearTimeout(timer);
+      (conn as AcpConnection | undefined)?.close();
+    }
+  }
+
   async status(): Promise<ProviderStatus> {
     let conn: AcpConnection | undefined;
     let over = false;

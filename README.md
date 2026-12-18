@@ -124,11 +124,32 @@ reply.usage;                       // { input, output, cacheRead, cacheWrite }
 reply.contextWindow;               // the answering model's context size, where reported
 reply.limits;                      // Claude Code: [{ window: "seven_day", utilization: 0.05, resetsAt, status }]
 
-// Plan usage without a turn (Claude Code's /usage): five_hour, seven_day, …
-const usage = await yagami.limits("claude");      // { plan: "max", windows: [...] } | undefined
+// Plan windows without a turn, as usage gauges draw them (percent 0–100, resets in epoch ms):
+const g = await yagami.usageLimits("grok");
+// { plan: "Plus", weekly: 0, resets: { weekly: 1798147318000 },
+//   windows: [{ id: "seven_day", label: "Weekly", usedPercent: 0, resetsAt: 1798147318000 }], at } | null
+const all = await yagami.usageLimitsAll();        // { claude: {...}, codex: {...}, … } — harnesses with none left out
+const raw = await yagami.limits("claude");         // the same windows as PlanUsage (utilization 0–1, epoch seconds)
 ```
 
-`agentOnly: true` marks a harness whose terms allow it as an agent but not as a model API (Google Antigravity, below): `turn()` and live sessions work, `messages.create` and `chat.completions` refuse it. `harnesses()` leaves `signedIn` out when a harness gives no way to tell without running a turn; `available` is "installed and not known to be signed out". `listHarnesses()` is the same list as a plain function, for a machine where nothing is installed yet and `new Yagami()` has no CLI to stand on. A `PlanLimit`'s `utilization` is a share from 0 to 1 and `resetsAt` is epoch seconds; `status: "rejected"` means that window is used up.
+### Plan windows
+
+`usageLimits(harness)` reads how much of a harness's plan is used, from the harness itself and without a model call. The result has `fiveHour` and `weekly` (percent used), `scoped` (the first other window, such as a per-model pool or a monthly allowance), `groups` (per-pool readings, as Antigravity has them), `resets` (epoch ms), `plan`, and `windows`, which lists every window reported. It is `null` when the harness reports none. A reading is reused for a minute, so polling it is cheap; `{ maxAgeMs: 0 }` reads afresh.
+
+| Harness | Where it comes from | Windows |
+|---|---|---|
+| `claude` | the Agent SDK's usage request to Claude Code (what `/usage` shows); no token handling | 5-hour, weekly, per-model pools (Opus, Sonnet, model-scoped) |
+| `codex` | `codex app-server`'s `account/rateLimits/read` | by duration: 5-hour, weekly, or the free plan's 30-day; extra limit buckets as pools |
+| `antigravity` | `agy usage --json` | 5-hour and weekly per pool (Gemini; Claude & GPT) |
+| `grok` | its ACP extension `_x.ai/account/usage` | the plan's weekly (or monthly) window |
+| `muse` | `muse usage --json` | the current 5-hour-class window and weekly |
+| `vibe` | its ACP extension `_account/read` | the monthly Vibe Code allowance |
+| `opencode` | `opencode serve`'s own `/api/experimental/usage/limits`, on a throwaway loopback port | OpenCode Go's 5-hour, weekly and monthly, and Console budgets; nothing without an OpenCode Console sign-in |
+| `kimi` | Kimi Code's quota API (`/coding/v1/usages`) with the CLI's stored token, used only while valid and never refreshed or written | 5-hour, 7-day, monthly |
+
+Every other harness reports none. Cortex Code bills Snowflake credits with no plan window to read.
+
+`agentOnly: true` marks a harness whose terms allow it as an agent but not as a model API (Google Antigravity, below): `turn()` and live sessions work, `messages.create` and `chat.completions` refuse it. `harnesses()` leaves `signedIn` out when a harness gives no way to tell without running a turn; `available` is "installed and not known to be signed out". `listHarnesses()` is the same list as a plain function, for a machine where nothing is installed yet and `new Yagami()` has no CLI to stand on. A `PlanLimit`'s `utilization` is a share from 0 to 1 and `resetsAt` is epoch seconds; `status: "rejected"` means that window is used up; `label` and `group` name per-model windows and pools.
 
 `turn()` rejects with the typed failure itself rather than an `ApiError`: `UsageLimitError` when the plan is used up (`resetsAt` set when the harness says when it resets), `AuthRequiredError` (`loginCommand`), `ProviderNotInstalledError` (`installHint`), `ProviderError` for anything else the harness said (with `status` when the harness passes on the HTTP status of the API call that failed), and an `AbortError` when you abort. An ACP agent's reason is read out of the protocol error's `data`, not just its message: Grok reports a spent balance as "Internal error" with the reason underneath, and that comes back as `UsageLimitError` "grok: Grok Build usage balance exhausted (402)". A 402, or wording that says the plan, balance, credits or quota is used up, is a `UsageLimitError`; a plain 429 rate limit stays a `ProviderError` with `status: 429`, because it passes on its own and saying "out of usage" for it would be wrong. A harness you name is that harness or a failure: it never falls through to the default one. Token counts are the harness's own (all zero from a print-mode CLI, which reports none), and Claude Code's `input` leaves out what was read from or written to the prompt cache.
 
@@ -314,6 +335,7 @@ bun run typecheck && bun run test   # unit tests (no tokens spent)
 bun run live:providers              # messages.create, session resume and streaming on the real CLIs (tiny token cost each)
 bun run live:harnesses              # harness list, models and a turn() on each signed-in harness
 bun run live:mcp                    # the MCP connector through a streamed Claude turn
+bun run live:usage                  # every harness's plan windows (no tokens)
 bun run live:session                # a live Claude Code AgentSession with a real tool call
 make build                          # build dist/ only
 ```

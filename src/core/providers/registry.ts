@@ -2,7 +2,7 @@ import * as path from "node:path";
 import { findExecutable } from "../executable.js";
 import { ProviderNotInstalledError } from "../errors.js";
 import type { Provider } from "../provider.js";
-import { AcpProvider } from "./acp.js";
+import { AcpProvider, type AcpUsageSource } from "./acp.js";
 import { ClaudeProvider } from "./claude.js";
 import { CodexProvider, type CodexSandboxMode } from "./codex.js";
 import { PrintProvider } from "./print.js";
@@ -30,6 +30,8 @@ export interface ProviderPreset {
   httpMcp?: boolean;
   /** ACP only: accepts systemPrompt natively (e.g. via _meta.antigravity.systemPrompt.append). */
   nativeSystemPrompt?: boolean;
+  /** ACP only: where the harness reports its plan windows (see AcpUsageSource). */
+  usage?: AcpUsageSource;
   loginCommand: string;
   installHint: string;
 }
@@ -60,14 +62,14 @@ const AGENT_ONLY_COMMANDS = new Set(["agy"]);
 export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
   { id: "claude", label: "Claude Code", kind: "claude", command: "claude", args: [], loginCommand: "claude auth login", installHint: "npm i -g @anthropic-ai/claude-code" },
   { id: "codex", label: "Codex CLI", kind: "codex", command: "codex", args: [], loginCommand: "codex login", installHint: "npm i -g @openai/codex" },
-  { id: "opencode", label: "OpenCode", kind: "acp", command: "opencode", args: ["acp"], loginCommand: "opencode auth login", installHint: "curl -fsSL https://opencode.ai/install | bash" },
+  { id: "opencode", label: "OpenCode", kind: "acp", command: "opencode", args: ["acp"], usage: "opencode", loginCommand: "opencode auth login", installHint: "curl -fsSL https://opencode.ai/install | bash" },
   { id: "gemini", label: "Gemini CLI", kind: "acp", command: "gemini", args: ["--acp"], loginCommand: "gemini (then /auth)", installHint: "npm i -g @google/gemini-cli" },
-  { id: "antigravity", label: "Google Antigravity", kind: "acp", command: "agy", args: ["acp"], turnMode: "default", agentOnly: true, httpMcp: true, nativeSystemPrompt: true, loginCommand: "agy (sign in with Google when it asks)", installHint: "curl -fsSL https://antigravity.google/cli/install.sh | bash (or brew install --cask antigravity-cli)" },
+  { id: "antigravity", label: "Google Antigravity", kind: "acp", command: "agy", args: ["acp"], turnMode: "default", agentOnly: true, httpMcp: true, nativeSystemPrompt: true, usage: "antigravity", loginCommand: "agy (sign in with Google when it asks)", installHint: "curl -fsSL https://antigravity.google/cli/install.sh | bash (or brew install --cask antigravity-cli)" },
   { id: "copilot", label: "GitHub Copilot CLI", kind: "acp", command: "copilot", args: ["--acp"], loginCommand: "copilot (then /login)", installHint: "npm i -g @github/copilot" },
   { id: "cursor", label: "Cursor Agent", kind: "acp", command: "cursor-agent", args: ["acp"], loginCommand: "cursor-agent login", installHint: "curl https://cursor.com/install -fsS | bash" },
-  { id: "grok", label: "Grok Build", kind: "acp", command: "grok", args: ["agent", "stdio"], turnEnv: { GROK_SANDBOX: "read-only" }, loginCommand: "grok login", installHint: "npm i -g @xai-official/grok (or brew install --cask grok-build)" },
-  { id: "kimi", label: "Kimi Code", kind: "acp", command: "kimi", args: ["acp"], loginCommand: "kimi login", installHint: "npm i -g @moonshot-ai/kimi-code (or brew install kimi-code)" },
-  { id: "muse", label: "Muse Code", kind: "acp", command: "muse", args: ["acp"], env: { MUSE_EXPERIMENTAL_ACP: "on" }, loginCommand: "muse login", installHint: "curl https://dev.meta.ai/install.sh | bash (or brew install --cask muse-code)" },
+  { id: "grok", label: "Grok Build", kind: "acp", command: "grok", args: ["agent", "stdio"], turnEnv: { GROK_SANDBOX: "read-only" }, usage: "grok", loginCommand: "grok login", installHint: "npm i -g @xai-official/grok (or brew install --cask grok-build)" },
+  { id: "kimi", label: "Kimi Code", kind: "acp", command: "kimi", args: ["acp"], usage: "kimi", loginCommand: "kimi login", installHint: "npm i -g @moonshot-ai/kimi-code (or brew install kimi-code)" },
+  { id: "muse", label: "Muse Code", kind: "acp", command: "muse", args: ["acp"], env: { MUSE_EXPERIMENTAL_ACP: "on" }, usage: "muse", loginCommand: "muse login", installHint: "curl https://dev.meta.ai/install.sh | bash (or brew install --cask muse-code)" },
   { id: "qwen", label: "Qwen Code", kind: "acp", command: "qwen", args: ["--acp"], loginCommand: "qwen (then /auth)", installHint: "npm i -g @qwen-code/qwen-code" },
   { id: "goose", label: "Goose", kind: "acp", command: "goose", args: ["acp"], loginCommand: "goose configure", installHint: "brew install block-goose-cli" },
   { id: "kilo", label: "Kilo", kind: "acp", command: "kilo", args: ["acp"], loginCommand: "kilo login", installHint: "npm i -g @kilocode/cli" },
@@ -77,7 +79,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
   { id: "kiro", label: "Kiro CLI", kind: "acp", command: "kiro-cli", args: ["acp"], loginCommand: "kiro-cli login", installHint: "curl -fsSL https://cli.kiro.dev/install | bash (or brew install kiro-cli)" },
   { id: "junie", label: "Junie", kind: "acp", command: "junie", args: ["--acp=true"], loginCommand: "junie (sign in with JetBrains when it asks)", installHint: "see junie.jetbrains.com" },
   { id: "devin", label: "Devin", kind: "acp", command: "devin", args: ["acp"], loginCommand: "devin (sign in when it asks)", installHint: "npm i -g devin" },
-  { id: "vibe", label: "Mistral Vibe", kind: "acp", command: "vibe-acp", args: [], loginCommand: "vibe (sign in when it asks)", installHint: "curl -LsSf https://mistral.ai/vibe/install.sh | bash" },
+  { id: "vibe", label: "Mistral Vibe", kind: "acp", command: "vibe-acp", args: [], usage: "vibe", loginCommand: "vibe (sign in when it asks)", installHint: "curl -LsSf https://mistral.ai/vibe/install.sh | bash" },
   { id: "qoder", label: "Qoder CLI", kind: "acp", command: "qodercli", args: ["--acp"], loginCommand: "qodercli (sign in when it asks)", installHint: "npm i -g @qoder-ai/qodercli" },
   { id: "codebuddy", label: "CodeBuddy Code", kind: "acp", command: "codebuddy", args: ["--acp"], loginCommand: "codebuddy (sign in when it asks)", installHint: "npm i -g @tencent-ai/codebuddy-code" },
   { id: "poolside", label: "Poolside", kind: "acp", command: "pool", args: ["acp"], loginCommand: "pool login", installHint: "curl -fsSL https://downloads.poolside.ai/pool/install.sh | sh" },
@@ -212,6 +214,7 @@ export function createProvider(id: string, entry: ProviderConfigEntry = {}, comm
     ...(preset?.httpMcp ? { httpMcp: true } : {}),
     ...(preset?.nativeSystemPrompt ? { nativeSystemPrompt: true } : {}),
     ...(entry.modelConfigId ? { modelConfigId: entry.modelConfigId } : {}),
+    ...(preset?.usage ? { usage: preset.usage } : {}),
     ...(common.appName ? { appName: common.appName } : {}),
   });
 }

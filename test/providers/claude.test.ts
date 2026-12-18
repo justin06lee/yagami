@@ -175,6 +175,31 @@ describe("ClaudeProvider plan limits", () => {
     expect(planLimits({})).toEqual([]);
   });
 
+  it("limits() labels per-model windows and reads the model-scoped pools", async () => {
+    queryMock.mockImplementation(() => ({
+      usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () => ({
+        subscription_type: "max",
+        rate_limits: {
+          five_hour: null,
+          seven_day: { utilization: 31, resets_at: "2026-12-19T09:00:00Z" },
+          seven_day_opus: { utilization: 5, resets_at: "2026-12-19T09:00:00Z" },
+          model_scoped: [{ display_name: "Fable", utilization: 41, resets_at: "2026-12-19T09:00:00Z" }],
+        },
+      }),
+      [Symbol.asyncIterator]: async function* () {},
+    }));
+    const usage = await new ClaudeProvider({ path: FAKE_CLAUDE }).limits();
+    const at = Date.parse("2026-12-19T09:00:00Z") / 1000;
+    expect(usage).toEqual({
+      plan: "max",
+      windows: [
+        { window: "seven_day", utilization: 0.31, resetsAt: at, status: "allowed" },
+        { window: "seven_day_opus", label: "Opus", utilization: 0.05, resetsAt: at, status: "allowed" },
+        { window: "model_scoped:Fable", label: "Fable", utilization: 0.41, resetsAt: at, status: "allowed" },
+      ],
+    });
+  });
+
   it("reports the plan's windows with the finished turn", async () => {
     queryMock.mockImplementation(async function* () {
       yield { type: "rate_limit_event", rate_limit_info: WEEK };
