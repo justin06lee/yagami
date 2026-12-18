@@ -1,6 +1,6 @@
 {
   "name": "@justin06lee/yagami",
-  "version": "0.20.0",
+  "version": "0.20.1",
   "description": "A zero-config library that drives your signed-in coding-agent CLIs (Claude Code, Codex, ACP agents) from your own app through Anthropic- and OpenAI-shaped calls — no API keys, no server.",
   "type": "module",
   "license": "MIT",
