@@ -25,7 +25,9 @@ import { envGet, findExecutable, hostOf, pathFor, type HostContext } from "./exe
  *    reach the CLI exactly as given.
  * 2. Any other `.cmd`/`.bat` runs through `cmd.exe /d /s /c` with every
  *    argument quoted for the C runtime and caret-escaped for cmd.exe.
- * 3. Everything else — every file on macOS/Linux, an `.exe` on Windows —
+ * 3. A `.js`/`.cjs`/`.mjs` named by path runs with `node` (Windows has no
+ *    shebangs).
+ * 4. Everything else — every file on macOS/Linux, an `.exe` on Windows —
  *    is spawned directly, as before.
  *
  * Windows launches always get windowsHide, so no console window flashes up
@@ -137,6 +139,11 @@ export function planLaunch(executable: string, args: string[], ctx: HostContext 
   const host = hostOf(ctx);
   if (host.platform !== "win32") return { command: executable, args, via: "direct" };
   const ext = pathFor("win32").extname(executable).toLowerCase();
+  if (/^\.(c|m)?js$/.test(ext)) {
+    // a JavaScript CLI named by path: Windows has no shebangs, so node runs it
+    const node = findExecutable("node", host);
+    if (node) return { command: node, args: [executable, ...args], via: "shim" };
+  }
   if (ext !== ".cmd" && ext !== ".bat") return { command: executable, args, via: "direct" };
   const content = host.readFile(executable);
   const shim = content !== undefined ? parseCmdShim(content, executable) : undefined;

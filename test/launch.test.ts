@@ -177,6 +177,15 @@ describe("planLaunch", () => {
     expect(planLaunch(`${NPM}\\codex.cmd`, [], orphan).via).toBe("cmd");
   });
 
+  it("runs a JavaScript CLI named by path with node", () => {
+    const host = windows({ "C:\\tools\\node.exe": "" });
+    expect(planLaunch("D:\\fake\\app-server.cjs", ["app-server"], host)).toEqual({
+      command: "C:\\tools\\node.exe",
+      args: ["D:\\fake\\app-server.cjs", "app-server"],
+      via: "shim",
+    });
+  });
+
   it("refuses a line break it cannot pass through cmd.exe", () => {
     const host = windows({ "C:\\x\\a.bat": "@echo off\r\nfoo %*\r\n" });
     expect(() => planLaunch("C:\\x\\a.bat", ["line one\nline two"], host)).toThrow(/line break/);

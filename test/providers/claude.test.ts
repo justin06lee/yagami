@@ -286,7 +286,10 @@ describe("ClaudeProvider accounts", () => {
   it("is its own provider under its own id, with a login command for that account", () => {
     const personal = new ClaudeProvider({ path: FAKE_CLAUDE, id: "claude-personal", label: "Claude Code (personal)", configDir: "~/.claude-personal" });
     expect(personal).toMatchObject({ id: "claude-personal", label: "Claude Code (personal)" });
-    expect(personal.loginCommand).toBe(`CLAUDE_CONFIG_DIR=${path.join(os.homedir(), ".claude-personal")} claude auth login`);
+    const dir = path.join(os.homedir(), ".claude-personal");
+    expect(personal.loginCommand).toBe(
+      process.platform === "win32" ? `$env:CLAUDE_CONFIG_DIR="${dir}"; claude auth login` : `CLAUDE_CONFIG_DIR=${dir} claude auth login`,
+    );
     expect(new ClaudeProvider({ path: FAKE_CLAUDE, configDir: "~/.claude" }).loginCommand).toBe("claude auth login");
   });
 });
@@ -296,7 +299,7 @@ describe("ClaudeProvider.status", () => {
   const authCli = (body: string): string =>
     fakeCli(
       "claude",
-      `if (process.argv.slice(2, 5).join(" ") !== "auth status --json") process.exit(9);\nconsole.log(${JSON.stringify(body)}.replace("$CLAUDE_CONFIG_DIR", process.env.CLAUDE_CONFIG_DIR ?? ""));`,
+      `if (process.argv.slice(2, 5).join(" ") !== "auth status --json") process.exit(9);\nconsole.log(${JSON.stringify(body)}.replace("$CLAUDE_CONFIG_DIR", JSON.stringify(process.env.CLAUDE_CONFIG_DIR ?? "").slice(1, -1)));`,
     );
 
   it("asks the CLI whether the account is signed in", async () => {

@@ -47,19 +47,21 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run build
       - name: Install Claude Code and Codex from npm
-        run: npm i -g @anthropic-ai/claude-code @openai/codex
+        # npm 11 skips install scripts unless allowed; Claude Code's sets up its binary
+        run: npm i -g --allow-scripts=@anthropic-ai/claude-code @anthropic-ai/claude-code @openai/codex
       - name: Install Claude Code with its native installer
         run: irm https://claude.ai/install.ps1 | iex
       - name: Locate the installs
         run: |
-          $npm = (npm prefix -g).Trim()
+          "npm prefix -g: $(npm prefix -g)"
+          where.exe claude codex
+          $shim = (Get-Command claude.cmd -ErrorAction Stop).Source
+          $codex = (Get-Command codex.cmd -ErrorAction Stop).Source
           $native = Join-Path $env:USERPROFILE ".local\bin\claude.exe"
-          Get-ChildItem $npm -Filter "claude*" | Select-Object Name
-          Get-ChildItem $npm -Filter "codex*" | Select-Object Name
-          Get-Content "$npm\claude.cmd" -Tail 3
-          Get-Content "$npm\codex.cmd" -Tail 3
+          "--- $shim"; Get-Content $shim -Tail 2
+          "--- $codex"; Get-Content $codex -Tail 2
           "native claude.exe: $(Test-Path $native)"
-          "SMOKE_CLAUDE_PATHS=$npm\claude.cmd;$native" >> $env:GITHUB_ENV
+          "SMOKE_CLAUDE_PATHS=$shim;$native" >> $env:GITHUB_ENV
       - name: Smoke check under Node
         run: node scripts/windows-smoke.mjs
       - name: Smoke check bun-compiled (like ruri wails' sidecar)
