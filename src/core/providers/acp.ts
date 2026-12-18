@@ -1,4 +1,5 @@
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { spawnCli, spawnCliSync } from "../launch.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -270,7 +271,7 @@ export class AcpProvider implements SessionProvider {
       let child: ChildProcess;
       try {
         const args = extraArgs?.length ? [...this.args, ...extraArgs] : this.args;
-        child = spawn(this.executable, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
+        child = spawnCli(this.executable, args, { cwd, env, stdio: ["pipe", "pipe", "pipe"] });
       } catch (err) {
         reject(classifyProviderFailure(this.id, this.loginCommand, err));
         return;
@@ -836,7 +837,7 @@ export class AcpProvider implements SessionProvider {
     }
     let plain: string | undefined;
     try {
-      const out = spawnSync(this.executable, ["--version"], { encoding: "utf8", timeout: 10_000 });
+      const out = spawnCliSync(this.executable, ["--version"], { encoding: "utf8", timeout: 10_000 });
       plain = out.stdout?.trim().split("\n")[0] || undefined;
     } catch {
       plain = undefined;

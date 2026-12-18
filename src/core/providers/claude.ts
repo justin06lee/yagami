@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { spawnSync } from "node:child_process";
+import { claudeSdkExecutable, spawnCliSync } from "../launch.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -133,7 +133,11 @@ export class ClaudeProvider implements Provider {
     this.executable = resolveClaudeExecutable(options.path);
     this.configDir = options.configDir ? path.resolve(expandHome(options.configDir)) : undefined;
     const elsewhere = this.configDir && this.configDir !== path.join(os.homedir(), ".claude");
-    this.loginCommand = `${elsewhere ? `CLAUDE_CONFIG_DIR=${this.configDir} ` : ""}claude auth login`;
+    this.loginCommand = !elsewhere
+      ? "claude auth login"
+      : process.platform === "win32"
+        ? `$env:CLAUDE_CONFIG_DIR="${this.configDir}"; claude auth login`
+        : `CLAUDE_CONFIG_DIR=${this.configDir} claude auth login`;
     this.appName = options.appName ?? "yagami";
     this.workDir = options.workDir ?? path.join(os.tmpdir(), "yagami-workspace");
     fs.mkdirSync(this.workDir, { recursive: true });
@@ -142,7 +146,7 @@ export class ClaudeProvider implements Provider {
   /** Hardened options shared by every completion turn and probe. */
   private baseOptions(): Options {
     return {
-      pathToClaudeCodeExecutable: this.executable,
+      ...claudeSdkExecutable(this.executable),
       cwd: this.workDir,
       // Pure completions: no built-in tools, no settings/CLAUDE.md/skills
       // leaking in, exactly one assistant turn per request. Only a request's
@@ -465,7 +469,7 @@ export class ClaudeProvider implements Provider {
 
   async version(): Promise<string | undefined> {
     try {
-      const out = spawnSync(this.executable, ["--version"], { encoding: "utf8", timeout: 10_000 });
+      const out = spawnCliSync(this.executable, ["--version"], { encoding: "utf8", timeout: 10_000 });
       return out.stdout?.trim().split("\n")[0] || undefined;
     } catch {
       return undefined;

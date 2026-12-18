@@ -1,3 +1,4 @@
+import { fakeCli } from "./helpers/fakeCli.js";
 import * as path from "node:path";
 import * as os from "node:os";
 import * as fs from "node:fs";
@@ -165,8 +166,7 @@ describe("agent-only presets", () => {
   it("marks Antigravity's preset, and any config entry that launches agy, agent-only", () => {
     expect(presetFor("antigravity")?.agentOnly).toBe(true);
     expect(PROVIDER_PRESETS.filter((p) => p.agentOnly).map((p) => p.id)).toEqual(["antigravity"]);
-    const bin = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "yagami-agy-")), "agy");
-    fs.writeFileSync(bin, "#!/bin/sh\n", { mode: 0o755 });
+    const bin = fakeCli("agy", "");
     const custom = createProvider("my-agy", { kind: "print", command: "agy", path: bin, args: ["-p"] }, {});
     expect(custom.capabilities.agentOnly).toBe(true);
   });

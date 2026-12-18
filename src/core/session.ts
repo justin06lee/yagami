@@ -5,6 +5,7 @@ import {
   type SDKUserMessage,
 } from "@anthropic-ai/claude-agent-sdk";
 import { resolveClaudeExecutable } from "./executable.js";
+import { claudeSdkExecutable } from "./launch.js";
 
 export interface ClaudeSessionOptions {
   /** Path to the `claude` binary. Auto-resolved when omitted. */
@@ -34,7 +35,7 @@ export function claudeCodeSession(
     options: {
       systemPrompt: { type: "preset", preset: "claude_code" },
       ...sessionOptions.options,
-      pathToClaudeCodeExecutable: claudePath,
+      ...claudeSdkExecutable(claudePath),
     },
   });
 }

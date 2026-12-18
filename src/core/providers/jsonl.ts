@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawnCli } from "../launch.js";
 import * as readline from "node:readline";
 import { debug } from "../log.js";
 import { killTree } from "./process.js";
@@ -33,7 +33,7 @@ export class ProcessExitError extends Error {
  */
 export function spawnJsonl(options: SpawnJsonlOptions): AsyncIterable<unknown> {
   const queue = new AsyncQueue<unknown>();
-  const child = spawn(options.command, options.args, {
+  const child = spawnCli(options.command, options.args, {
     cwd: options.cwd,
     env: options.env,
     stdio: [options.stdin !== undefined ? "pipe" : "ignore", "pipe", "pipe"],

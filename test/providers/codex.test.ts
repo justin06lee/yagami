@@ -1,3 +1,4 @@
+import { fakeCli } from "../helpers/fakeCli.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { spawnMock } = vi.hoisted(() => ({ spawnMock: vi.fn() }));
@@ -102,12 +103,12 @@ describe("CodexProvider", () => {
 
   it("asks the CLI whether it is signed in", async () => {
     /** A stand-in `codex` that answers `login status`. */
-    const fakeCli = (line: string, code: number): string => {
-      const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "yagami-codex-")), "codex");
-      fs.writeFileSync(file, `#!/bin/sh\n[ "$1 $2" = "login status" ] || exit 9\necho "${line}"\nexit ${code}\n`, { mode: 0o755 });
-      return file;
-    };
-    const status = (line: string, code: number) => new CodexProvider({ path: fakeCli(line, code), workDir: "/tmp/ws" }).status();
+    const codexCli = (line: string, code: number): string =>
+      fakeCli(
+        "codex",
+        `if (process.argv.slice(2, 4).join(" ") !== "login status") process.exit(9);\nconsole.log(${JSON.stringify(line)});\nprocess.exit(${code});`,
+      );
+    const status = (line: string, code: number) => new CodexProvider({ path: codexCli(line, code), workDir: "/tmp/ws" }).status();
     expect(await status("Logged in using ChatGPT", 0)).toEqual({ signedIn: true, detail: "Logged in using ChatGPT" });
     expect(await status("Not logged in", 1)).toEqual({ signedIn: false, detail: "Not logged in" });
     // something else entirely: no claim either way

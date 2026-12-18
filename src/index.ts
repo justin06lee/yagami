@@ -127,7 +127,25 @@ export type {
   PermissionMode,
   CanUseTool,
 } from "./core/session.js";
-export { resolveClaudeExecutable, resolveExecutable, findExecutable } from "./core/executable.js";
+export {
+  resolveClaudeExecutable,
+  resolveExecutable,
+  findExecutable,
+  commonBinDirs,
+  type FindExecutableOptions,
+  type HostContext,
+} from "./core/executable.js";
+export {
+  spawnCli,
+  spawnCliSync,
+  execFileCli,
+  planLaunch,
+  parseCmdShim,
+  quoteCmdArg,
+  claudeSdkExecutable,
+  type LaunchPlan,
+  type CmdShimTarget,
+} from "./core/launch.js";
 export { SessionCache, type SessionCacheOptions } from "./core/sessionCache.js";
 export {
   ApiError,
