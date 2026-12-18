@@ -53,17 +53,20 @@ jobs:
         run: irm https://claude.ai/install.ps1 | iex
       - name: Locate the installs
         run: |
-          "npm prefix -g: $(npm prefix -g)"
-          Get-ChildItem (npm prefix -g) | Select-Object Name
-          Get-ChildItem "$(npm prefix -g)\node_modules\@anthropic-ai\claude-code\bin" | Select-Object Name, Length
+          $ErrorActionPreference = "Continue"
+          "npm $(npm --version) · root -g $(npm root -g)"
+          npm ls -g --depth=0
+          Get-ChildItem (npm prefix -g) -Filter "c*" | Format-Table Name, Length -AutoSize | Out-String -Width 200
+          Get-ChildItem "$(npm root -g)\@anthropic-ai\claude-code\bin" | Format-Table Name, Length -AutoSize | Out-String -Width 200
           where.exe claude codex
-          $shim = (Get-Command claude.cmd -ErrorAction Stop).Source
-          $codex = (Get-Command codex.cmd -ErrorAction Stop).Source
+          $ErrorActionPreference = "Stop"
+          $shim = Join-Path (npm prefix -g) "claude.cmd"
+          $codex = Join-Path (npm prefix -g) "codex.cmd"
           $native = Join-Path $env:USERPROFILE ".local\bin\claude.exe"
-          "--- $shim"; Get-Content $shim -Tail 2
-          "--- $codex"; Get-Content $codex -Tail 2
+          foreach ($f in @($shim, $codex)) { "--- $f exists: $(Test-Path $f)"; if (Test-Path $f) { Get-Content $f -Tail 2 } }
           "native claude.exe: $(Test-Path $native)"
-          "SMOKE_CLAUDE_PATHS=$shim;$native" >> $env:GITHUB_ENV
+          $paths = @($shim, $native) | Where-Object { Test-Path $_ }
+          "SMOKE_CLAUDE_PATHS=$($paths -join ';')" >> $env:GITHUB_ENV
       - name: Smoke check under Node
         run: node scripts/windows-smoke.mjs
       - name: Smoke check bun-compiled (like ruri wails' sidecar)
