@@ -45,9 +45,10 @@ describe("toUsageLimits", () => {
     });
   });
 
-  it("is null when no window carries a number", () => {
+  it("is null when nothing is reported, and plan-only when only the plan is", () => {
     expect(toUsageLimits(undefined)).toBeNull();
     expect(toUsageLimits({ windows: [{ window: "seven_day" }] })).toBeNull();
+    expect(toUsageLimits({ plan: "Free", windows: [] }, 7)).toEqual({ plan: "Free", windows: [], at: 7 });
   });
 
   it("builds pools from grouped windows and headlines the first pool", () => {
@@ -157,7 +158,8 @@ describe("harness parsers", () => {
       ["monthly", 0.1, undefined],
       ["budget_rule_1", 0.25, undefined],
     ]);
-    expect(parseOpenCodeLimits({ location: {}, data: null })).toBeUndefined();
+    expect(parseOpenCodeLimits({ location: {}, data: null })).toEqual({ plan: "free Zen models (no OpenCode Console sign-in)", windows: [] });
+    expect(parseOpenCodeLimits({})).toBeUndefined();
   });
 
   it("names windows by duration", () => {

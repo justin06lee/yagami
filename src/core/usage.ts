@@ -71,7 +71,11 @@ export interface UsageLimits {
 const LABELS: Record<string, string> = { five_hour: "5-hour", seven_day: "Weekly", monthly: "Monthly" };
 const round1 = (n: number) => Math.round(n * 10) / 10;
 
-/** A PlanUsage as gauges draw it; null when it holds no window with a number. */
+/**
+ * A PlanUsage as gauges draw it. A harness that names its plan but has no
+ * window (Kimi Code Free, OpenCode without a Console sign-in) gives
+ * `{ plan, windows: [], at }`; null only when it reports nothing at all.
+ */
 export function toUsageLimits(usage: PlanUsage | undefined, at: number = Date.now()): UsageLimits | null {
   if (!usage) return null;
   const windows: UsageWindow[] = [];
@@ -124,7 +128,7 @@ export function toUsageLimits(usage: PlanUsage | undefined, at: number = Date.no
     }
   }
   if (Object.keys(resets).length > 0) out.resets = resets;
-  return windows.length > 0 ? out : null;
+  return windows.length > 0 || out.plan ? out : null;
 }
 
 /* ── shared helpers ───────────────────────────────────────────────── */
@@ -361,9 +365,30 @@ export async function readKimiUsage(home: string = process.env["KIMI_CODE_HOME"]
       signal: AbortSignal.timeout(10_000),
     });
     if (!res.ok) return undefined;
-    return parseKimiUsage(await res.json());
+    const usage = parseKimiUsage(await res.json());
+    // no quotas (a Free account): name the plan from the account itself
+    const plan = await kimiPlan(base, token);
+    if (usage) return plan ? { plan, ...usage } : usage;
+    return plan ? { plan, windows: [] } : undefined;
   } catch (err) {
     debug("usage", "Kimi quota read failed", err);
+    return undefined;
+  }
+}
+
+/** The account's level from Kimi's `/me` ("Free", …). */
+async function kimiPlan(base: string, token: string): Promise<string | undefined> {
+  try {
+    const res = await fetch(`${base}/me`, {
+      headers: { authorization: `Bearer ${token}`, accept: "application/json" },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) return undefined;
+    const me = (await res.json()) as { user_level_name?: unknown; userLevelName?: unknown };
+    const name = me.user_level_name ?? me.userLevelName;
+    return typeof name === "string" && name ? name : undefined;
+  } catch (err) {
+    debug("usage", "Kimi account read failed", err);
     return undefined;
   }
 }
@@ -373,6 +398,8 @@ export async function readKimiUsage(home: string = process.env["KIMI_CODE_HOME"]
 /** `/api/experimental/usage/limits` → OpenCode Go's windows and Console budgets. `data: null` is no plan. */
 export function parseOpenCodeLimits(body: unknown): PlanUsage | undefined {
   const data = isObject(body) ? body["data"] : undefined;
+  // the route answered, with no Console sign-in behind it: OpenCode's free Zen models
+  if (isObject(body) && "data" in body && data === null) return { plan: "free Zen models (no OpenCode Console sign-in)", windows: [] };
   if (!isObject(data)) return undefined;
   const windows: PlanLimit[] = [];
   const go = isObject(data["go"]) ? data["go"] : undefined;
@@ -391,7 +418,7 @@ export function parseOpenCodeLimits(body: unknown): PlanUsage | undefined {
     const at = epochSeconds(b["resetsAt"]);
     windows.push({ window: `budget_${String(b["id"] ?? windows.length)}`, label: `Budget $${limit}`, utilization: spent / limit, ...(at !== undefined ? { resetsAt: at } : {}) });
   }
-  return windows.length > 0 ? { plan: go ? "OpenCode Go" : "OpenCode Console", windows } : undefined;
+  return { plan: go ? "OpenCode Go" : "OpenCode Console", windows };
 }
 
 /** Start `opencode serve` on a free loopback port, ask its usage route, and stop it. */
