@@ -287,6 +287,16 @@ Any other agent works too — add it to config with its launch command. `kind` s
 
 `yagami doctor` shows every known harness, whether it's installed, whether it's signed in and as whom, its version, and — for Claude — whether the bundled Agent SDK build matches your binary. Sign-in is asked of the CLI itself, with no model call: `claude auth status`, `codex login status`, and for an ACP agent whether it opens a session or refuses with ACP's auth-required error. Install and login commands are each vendor's documented ones; where a CLI has no separate login command the hint says to run it and sign in, and an agent that names its own login command in the ACP handshake (Kimi) overrides the preset's.
 
+### Windows
+
+yagami runs on Windows (x64) under Node and Bun, including inside a `bun build --compile` app. It finds a CLI the way Windows would: each `PATH` directory, then the usual install directories (`%USERPROFILE%\.local\bin` for Claude Code's native installer, `%APPDATA%\npm` for `npm -g`, WinGet's `Links`, `~\.bun\bin`, Scoop's `shims`, pnpm, Volta, Cargo, Chocolatey). For a bare name it tries `.exe` first, then `.cmd` and `.bat`, and never the extensionless shell script npm also writes. A configured `path` may use backslashes, a drive letter, or leave off `.exe`.
+
+Node and Bun refuse to start a `.cmd` without a shell, and npm installs most CLIs as `.cmd` shims. yagami reads an npm shim and starts what it points at: the package's `.exe` (Claude Code), or `node` with the package's script (Codex, Gemini, Copilot and the other npm-installed ACP agents). Arguments, line breaks included, reach the CLI unchanged. Any other `.cmd` or `.bat` runs through `cmd.exe` with every argument quoted and escaped. A line break can't pass through `cmd.exe`, so yagami refuses an argument that contains one. Prompts go over stdin, so this only applies to a print-mode CLI configured with a `{prompt}` argument. A path to a `.js`, `.cjs` or `.mjs` CLI runs with `node`. No console window opens. For Claude Code, the Agent SDK gets the real binary (an npm `claude.cmd` is unwrapped to its `claude.exe`), and a script install is run with `node` rather than the host's own runtime. The spawn helpers are exported (`spawnCli`, `spawnCliSync`, `execFileCli`, `planLaunch`) for hosts that start CLIs themselves.
+
+Plan-window readers that rely on one platform return nothing elsewhere rather than failing. The login hint for a second Claude account is written in PowerShell syntax (`$env:CLAUDE_CONFIG_DIR="…"; claude auth login`).
+
+What CI proves on `windows-latest` (job `windows-harnesses`, run under Node and again bun-compiled): Claude Code from its native installer and from npm, and Codex from npm, are each found by `listHarnesses()`, run `--version` and their sign-in check through yagami's own spawn path, and a `turn()` and a live session (Claude's `AgentSession`, Codex's app-server) start the CLI and come back with the CLI's own "not signed in" error. A runner has no sign-in, so no turn has completed on Windows. The ACP agents and the plan-window readers share the same lookup and launch code but have not been run on Windows.
+
 ### CLI
 
 | Command | What it does |

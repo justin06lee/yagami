@@ -48,13 +48,14 @@ jobs:
       - run: bun run build
       - name: Install Codex from npm
         run: npm i -g @openai/codex
+      # native first: its installer removes an npm-installed Claude Code it finds
+      - name: Install Claude Code with its native installer
+        run: irm https://claude.ai/install.ps1 | iex
       - name: Install Claude Code from npm
         # newer npm skips install scripts unless allowed; Claude Code's puts its binary in place
         run: |
           npm i -g @anthropic-ai/claude-code --allow-scripts=@anthropic-ai/claude-code --foreground-scripts
           npm ls -g --depth=0
-      - name: Install Claude Code with its native installer
-        run: irm https://claude.ai/install.ps1 | iex
       - name: Locate the installs
         run: |
           $ErrorActionPreference = "Continue"
