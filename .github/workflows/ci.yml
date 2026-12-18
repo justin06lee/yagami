@@ -46,9 +46,13 @@ jobs:
           bun-version: latest
       - run: bun install --frozen-lockfile
       - run: bun run build
-      - name: Install Claude Code and Codex from npm
-        # npm 11 skips install scripts unless allowed; Claude Code's sets up its binary
-        run: npm i -g --allow-scripts=@anthropic-ai/claude-code @anthropic-ai/claude-code @openai/codex
+      - name: Install Codex from npm
+        run: npm i -g @openai/codex
+      - name: Install Claude Code from npm
+        # newer npm skips install scripts unless allowed; Claude Code's puts its binary in place
+        run: |
+          npm i -g @anthropic-ai/claude-code --allow-scripts=@anthropic-ai/claude-code --foreground-scripts
+          npm ls -g --depth=0
       - name: Install Claude Code with its native installer
         run: irm https://claude.ai/install.ps1 | iex
       - name: Locate the installs
@@ -67,6 +71,7 @@ jobs:
           "native claude.exe: $(Test-Path $native)"
           $paths = @($shim, $native) | Where-Object { Test-Path $_ }
           "SMOKE_CLAUDE_PATHS=$($paths -join ';')" >> $env:GITHUB_ENV
+          if ($paths.Count -lt 2) { throw "expected both Claude Code installs (npm shim and native)" }
       - name: Smoke check under Node
         run: node scripts/windows-smoke.mjs
       - name: Smoke check bun-compiled (like ruri wails' sidecar)
