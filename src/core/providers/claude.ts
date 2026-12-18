@@ -357,17 +357,29 @@ export class ClaudeProvider implements Provider {
       ])) as { subscription_type?: unknown; rate_limits?: Record<string, unknown> | null };
       if (!usage.rate_limits) return undefined;
       const windows: PlanLimit[] = [];
-      for (const [window, raw] of Object.entries(usage.rate_limits)) {
-        if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+      const push = (window: string, raw: unknown, label?: string) => {
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
         const row = raw as { utilization?: unknown; resets_at?: unknown };
-        if (typeof row.utilization !== "number" || !("resets_at" in row)) continue;
+        if (typeof row.utilization !== "number" || !("resets_at" in row)) return;
         const resetsAt = typeof row.resets_at === "string" ? Date.parse(row.resets_at) : NaN;
         windows.push({
           window,
+          ...(label ? { label } : {}),
           utilization: row.utilization / 100,
           ...(Number.isFinite(resetsAt) ? { resetsAt: Math.floor(resetsAt / 1000) } : {}),
           status: row.utilization >= 100 ? "rejected" : "allowed",
         });
+      };
+      for (const [window, raw] of Object.entries(usage.rate_limits)) {
+        if (window === "model_scoped" && Array.isArray(raw)) {
+          // per-model weekly pools, each naming its model
+          for (const entry of raw as Array<{ display_name?: unknown }>) {
+            const name = typeof entry?.display_name === "string" ? entry.display_name : undefined;
+            if (name) push(`model_scoped:${name}`, entry, name);
+          }
+          continue;
+        }
+        push(window, raw, CLAUDE_WINDOW_LABELS[window]);
       }
       return { ...(typeof usage.subscription_type === "string" ? { plan: usage.subscription_type } : {}), windows };
     } catch (err) {
@@ -483,6 +495,13 @@ export class ClaudeProvider implements Provider {
     };
   }
 }
+
+/** Display names for Claude's own window ids beyond 5-hour and weekly. */
+const CLAUDE_WINDOW_LABELS: Record<string, string> = {
+  seven_day_opus: "Opus",
+  seven_day_sonnet: "Sonnet",
+  seven_day_oauth_apps: "Other apps",
+};
 
 function sdkVersion(): string | undefined {
   return sdkPackage()?.version;

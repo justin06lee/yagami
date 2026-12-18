@@ -81,8 +81,15 @@ export type TurnEvent =
  * seven-day allowances, for instance.
  */
 export interface PlanLimit {
-  /** The harness's own name for the window: "five_hour", "seven_day", "seven_day_opus", … */
+  /**
+   * The window: "five_hour", "seven_day" and "monthly" are the shared names;
+   * anything else is the harness's own ("seven_day_opus", "budget_…").
+   */
   window: string;
+  /** Display name where the window id alone doesn't say ("Opus", "Monthly (code)"). */
+  label?: string;
+  /** The model pool the window belongs to, for a harness with pools (Antigravity, Codex). */
+  group?: { id: string; name: string; models?: string[] };
   /** Share of the window used so far, 0 to 1, when the harness says. */
   utilization?: number;
   /** When the window resets, in epoch seconds. */

@@ -9,6 +9,7 @@ import type { EngineModel } from "./models.js";
 import { parseModelRef, qualifiedModel, type PlanLimit, type PlanUsage, type Provider, type TurnEvent, type TurnRequest } from "./provider.js";
 import { loadProviders, presetFor, type ProviderConfigEntry } from "./providers/registry.js";
 import { SessionCache } from "./sessionCache.js";
+import { toUsageLimits, type UsageLimits } from "./usage.js";
 import { SseSynthesizer } from "./sse.js";
 import {
   flattenConversation,
@@ -224,6 +225,42 @@ export class YagamiEngine {
   async limits(id: string = this.defaultProviderId): Promise<PlanUsage | undefined> {
     const provider = this.harness(id);
     return provider.limits ? provider.limits() : undefined;
+  }
+
+  private readonly usageRead = new Map<string, { at: number; value: Promise<UsageLimits | null> }>();
+
+  /**
+   * A harness's plan windows in the shape usage gauges draw (percent 0–100,
+   * resets in epoch ms); null where the harness reports none. A reading is
+   * reused for `maxAgeMs` (default 60 s) so a polling host doesn't hammer
+   * the harness's own usage source; `maxAgeMs: 0` reads afresh.
+   */
+  async usageLimits(id: string = this.defaultProviderId, options: { maxAgeMs?: number } = {}): Promise<UsageLimits | null> {
+    const provider = this.harness(id);
+    const maxAge = options.maxAgeMs ?? 60_000;
+    const kept = this.usageRead.get(id);
+    if (kept && Date.now() - kept.at < maxAge) return kept.value;
+    const value = (provider.limits ? provider.limits() : Promise.resolve(undefined)).then(
+      (usage) => toUsageLimits(usage),
+      (err: unknown) => {
+        debug("usage", `${id} did not report its plan usage`, err);
+        return null;
+      },
+    );
+    this.usageRead.set(id, { at: Date.now(), value });
+    return value;
+  }
+
+  /** Every available harness's plan windows, keyed by harness id; harnesses that report none are left out. */
+  async usageLimitsAll(options: { maxAgeMs?: number } = {}): Promise<Record<string, UsageLimits>> {
+    const ids = [...this.providers.keys()];
+    const read = await Promise.all(ids.map((id) => this.usageLimits(id, options)));
+    const out: Record<string, UsageLimits> = {};
+    ids.forEach((id, i) => {
+      const reading = read[i];
+      if (reading) out[id] = reading;
+    });
+    return out;
   }
 
   /**

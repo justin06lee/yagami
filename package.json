@@ -30,7 +30,8 @@
     "live:harnesses": "tsx scripts/live-harnesses.ts",
     "prepack": "bun run build",
     "prepublishOnly": "bun run typecheck && bun run test",
-    "live:mcp": "tsx scripts/live-mcp.ts"
+    "live:mcp": "tsx scripts/live-mcp.ts",
+    "live:usage": "tsx scripts/live-usage.ts"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "^2.15.0",
