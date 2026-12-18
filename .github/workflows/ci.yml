@@ -54,6 +54,8 @@ jobs:
       - name: Locate the installs
         run: |
           "npm prefix -g: $(npm prefix -g)"
+          Get-ChildItem (npm prefix -g) | Select-Object Name
+          Get-ChildItem "$(npm prefix -g)\node_modules\@anthropic-ai\claude-code\bin" | Select-Object Name, Length
           where.exe claude codex
           $shim = (Get-Command claude.cmd -ErrorAction Stop).Source
           $codex = (Get-Command codex.cmd -ErrorAction Stop).Source

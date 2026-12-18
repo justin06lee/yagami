@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { CodexAgentSession, codexMcpConfig, exhaustedResetsAt, isUsageLimit, mcpApprovalOf } from "../../src/core/providers/codexSession.js";
@@ -17,7 +18,7 @@ function session(decision: SessionPermissionDecision, resume?: string, input?: u
     env: process.env,
     loginCommand: "codex login",
     options: {
-      cwd: "/tmp",
+      cwd: os.tmpdir(),
       permissions: { decide: async () => decision },
       ...(input ? { input } : {}),
       ...(resume ? { resume } : {}),
@@ -100,7 +101,7 @@ describe("CodexAgentSession", () => {
         env: process.env,
         loginCommand: "codex login",
         options: {
-          cwd: "/tmp",
+          cwd: os.tmpdir(),
           mcpServers: { envlocal: { url: "http://127.0.0.1:4242/mcp" } },
           permissions: {
             decide: async (req) => {
@@ -133,7 +134,7 @@ describe("CodexAgentSession", () => {
       env: process.env,
       loginCommand: "codex login",
       options: {
-        cwd: "/tmp",
+        cwd: os.tmpdir(),
         parity: "isolated",
         mcpServers: { envlocal: { url: "http://127.0.0.1:4242/mcp" } },
         permissions: { decide: async () => "allow" },
