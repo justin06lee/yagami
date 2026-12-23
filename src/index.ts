@@ -80,6 +80,7 @@ export type {
   ProviderSessionCapabilities,
   SessionProvider,
   SessionPermissionDecision,
+  SessionPermissionMode,
   SessionPermissionRequest,
   SessionPermissionHandler,
   SessionInputValue,
@@ -95,7 +96,9 @@ export type {
 export { claudeLongContextModel } from "./core/claudeModels.js";
 export { ClaudeProvider, type ClaudeProviderOptions } from "./core/providers/claude.js";
 export { CodexProvider, type CodexProviderOptions, type CodexSandboxMode } from "./core/providers/codex.js";
-export { AcpProvider, type AcpProviderOptions, type AcpConnection } from "./core/providers/acp.js";
+export { AcpProvider, acpModeDecision, type AcpProviderOptions, type AcpConnection } from "./core/providers/acp.js";
+export { ClaudeAgentSession, claudeToolKind } from "./core/providers/claudeSession.js";
+export { CodexAgentSession, codexModeSettings } from "./core/providers/codexSession.js";
 export { PrintProvider, type PrintProviderOptions } from "./core/providers/print.js";
 export {
   PROVIDER_PRESETS,
