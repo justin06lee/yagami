@@ -1,3 +1,4 @@
+import * as path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { queryMock } = vi.hoisted(() => ({ queryMock: vi.fn() }));
@@ -144,7 +145,7 @@ describe("ClaudeProvider.openSession", () => {
       mcpServers: { notes: { type: "http", url: "http://127.0.0.1:9/mcp", headers: { Authorization: "Bearer x" } } },
     });
     expect(o.mcpServersDelivery).toMatch(/^(argv|initialize)$/);
-    expect(o.env.CLAUDE_CONFIG_DIR).toBe("/tmp/other-account");
+    expect(o.env.CLAUDE_CONFIG_DIR).toBe(path.resolve("/tmp/other-account"));
     expect(o.env.CLAUDE_AGENT_SDK_CLIENT_APP).toMatch(/^ruri\//);
     expect(events[0]).toEqual({ type: "session", sessionId: "sess-1", nativeSystemPrompt: true });
     await s.close();
