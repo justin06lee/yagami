@@ -7,7 +7,7 @@ import { listHarnesses, type Harness } from "./harnesses.js";
 import { debug } from "./log.js";
 import type { EngineModel } from "./models.js";
 import { parseModelRef, qualifiedModel, type PlanLimit, type PlanUsage, type Provider, type TurnEvent, type TurnRequest } from "./provider.js";
-import { loadProviders, presetFor, type ProviderConfigEntry } from "./providers/registry.js";
+import { loadProviders, neutralDefaultProvider, presetFor, type ProviderConfigEntry } from "./providers/registry.js";
 import { SessionCache } from "./sessionCache.js";
 import { toUsageLimits, type UsageLimits } from "./usage.js";
 import { SseSynthesizer } from "./sse.js";
@@ -107,8 +107,9 @@ interface PreparedTurn {
 
 /**
  * Translates Anthropic Messages API requests into turns on whichever
- * signed-in coding harness the model id names — Claude Code by default,
- * `codex:…`, `opencode:…`, `gemini:…` and friends on request.
+ * signed-in coding harness the model id names: `claude:…`, `codex:…`,
+ * `opencode:…`, `gemini:…` and friends, and bare ids on the default
+ * provider (configured, else the first installed by id).
  */
 export class YagamiEngine {
   readonly providers: Map<string, Provider>;
@@ -147,12 +148,19 @@ export class YagamiEngine {
       this.providerConfig = config;
     }
 
-    const wanted = options.defaultProvider ?? (this.providers.has("claude") ? "claude" : [...this.providers.keys()][0]);
+    const wanted =
+      options.defaultProvider ?? neutralDefaultProvider(this.providers.keys(), (id) => this.providers.get(id)?.capabilities.agentOnly === true);
     if (!wanted || !this.providers.has(wanted)) {
       const reason = wanted ? this.unavailable.get(wanted) : "no supported coding-agent CLI was found on this machine";
       throw new ProviderNotInstalledError(wanted ?? "(none)", reason ?? "not installed");
     }
     this.defaultProviderId = wanted;
+  }
+
+  /** "Use a provider that …", naming the installed ones that can. */
+  private capableOf(capability: "serverTools" | "mcpServers", does: string): string {
+    const able = [...this.providers.values()].filter((p) => p.capabilities[capability]).map((p) => p.id);
+    return able.length > 0 ? `Use a provider that ${does} (installed: ${able.join(", ")})` : `Use a provider that ${does} (none is installed)`;
   }
 
   get defaultProvider(): Provider {
@@ -414,7 +422,7 @@ export class YagamiEngine {
         "invalid_request_error",
         `provider "${provider.id}" cannot run server tools (${norm.serverTools.join(", ")}). ` +
           `Answering without them would silently drop the lookup you asked for, so the ` +
-          `request is refused instead. Use the claude provider, or drop \`tools\`.`,
+          `request is refused instead. ${this.capableOf("serverTools", "can run server tools")}, or drop \`tools\`.`,
       );
     }
 
@@ -423,7 +431,7 @@ export class YagamiEngine {
         400,
         "invalid_request_error",
         `provider "${provider.id}" cannot connect MCP servers (${Object.keys(norm.mcpServers).join(", ")}). ` +
-          `Use the claude provider, or drop \`mcp_servers\`.`,
+          `${this.capableOf("mcpServers", "can connect MCP servers")}, or drop \`mcp_servers\`.`,
       );
     }
 

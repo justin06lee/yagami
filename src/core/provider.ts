@@ -300,6 +300,16 @@ export type AgentEvent =
   /** Anything the harness said that has no normalized shape. */
   | { type: "raw"; provider: string; payload: unknown };
 
+/**
+ * One permission vocabulary for every live harness, after Claude Code's:
+ * - `default`: the harness asks (through `permissions.decide`) before edits and commands.
+ * - `acceptEdits`: file edits go ahead without asking; commands still ask.
+ * - `plan`: read-only — nothing is edited or run.
+ * - `bypassPermissions`: nothing asks; every tool runs.
+ * Each provider maps it onto what its harness has (see `openSession`).
+ */
+export type SessionPermissionMode = "default" | "acceptEdits" | "plan" | "bypassPermissions";
+
 export interface ProviderSessionOptions {
   /** Project directory the agent works in. */
   cwd: string;
@@ -319,23 +329,33 @@ export interface ProviderSessionOptions {
    */
   parity?: "terminal" | "isolated";
   permissions: SessionPermissionHandler;
+  /**
+   * Start in this permission mode. Omitted, the harness's own configured
+   * behaviour applies (Claude's settings, Codex's config.toml, the ACP
+   * agent's default mode). Change it later with `setPermissionMode`.
+   */
+  permissionMode?: SessionPermissionMode;
   /** Blocking questions and MCP/ACP elicitations. Omitted means decline safely. */
   input?: SessionInputHandler;
   appName?: string;
   effort?: string;
   thinking?: ThinkingParam;
-  /** Override the harness's interactive system prompt. */
+  /**
+   * Instructions for the session on top of the harness's own: Claude appends
+   * them to Claude Code's system prompt, Codex sends them as developer
+   * instructions, Antigravity appends natively. Where the `session` event
+   * lacks `nativeSystemPrompt`, the host folds it into the first turn itself.
+   */
   systemPrompt?: string;
   /**
    * MCP servers (streamable HTTP) the session connects to, besides any the
    * harness loads from its own config. Their tool calls reach
    * `permissions.decide` like everything else, with `server` set where the
-   * harness reports it (Codex). `allowedTools` is enforced by Codex; ACP
-   * agents see every tool the server lists. Not supported for Claude, whose
-   * sessions go through AgentSession and its own `mcpServers` option.
+   * harness reports it (Codex, Claude). `allowedTools` is enforced by Codex
+   * and Claude; ACP agents see every tool the server lists.
    */
   mcpServers?: Record<string, McpServerSpec>;
-  /** Provider-specific escape hatch (Codex: { sandbox, approvalPolicy, config }; ACP: { mode, args }). */
+  /** Provider-specific escape hatch (Claude: Agent SDK `Options`; Codex: { sandbox, approvalPolicy, config }; ACP: { mode, args }). */
   native?: Record<string, unknown>;
   /**
    * Called for unsolicited events arriving while no `send()` turn is active
@@ -361,6 +381,13 @@ export interface ProviderSession {
   readonly id: string | undefined;
   send(input: string | ContentBlockParam[]): AsyncGenerator<AgentEvent, void, undefined>;
   interrupt(): Promise<void>;
+  /**
+   * Switch permission mode for the rest of the session. Claude switches at
+   * once; Codex applies it from the next turn; an ACP agent switches its own
+   * session mode when it has a matching one, and yagami applies the mode to
+   * the permission requests it answers either way.
+   */
+  setPermissionMode?(mode: SessionPermissionMode): Promise<void>;
   close(): Promise<void>;
 }
 

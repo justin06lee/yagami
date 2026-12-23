@@ -18,6 +18,7 @@ let interactive = false;
 let interactiveAnswers;
 let currentTimeOk = false;
 let startConfig = null;
+let startModes = null;
 
 function startTools() {
   const turnId = `turn-${turnSeq}`;
@@ -180,6 +181,7 @@ rl.on("line", (line) => {
       break;
     case "thread/start":
       startConfig = msg.params.config ?? null;
+      startModes = { sandbox: msg.params.sandbox, approvalPolicy: msg.params.approvalPolicy };
       send({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: THREAD, startedFresh: true } } });
       break;
     case "thread/resume":
@@ -232,6 +234,11 @@ rl.on("line", (line) => {
       const turnId = `turn-${turnSeq}`;
       send({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: turnId, status: "inProgress" } } });
       const prompt = msg.params?.input?.find?.((item) => item.type === "text")?.text ?? "";
+      if (prompt.includes("[modes]")) {
+        // echo the sandbox and approval settings the thread and this turn were given
+        finishTurn(JSON.stringify({ start: startModes, turn: { approvalPolicy: msg.params.approvalPolicy, sandboxPolicy: msg.params.sandboxPolicy } }));
+        break;
+      }
       if (prompt.includes("[plan]")) {
         notify("item/completed", { threadId: THREAD, turnId, item: { type: "plan", id: "plan-1", text: "Inspect, implement, verify." } });
       }

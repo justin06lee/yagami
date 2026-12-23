@@ -57,6 +57,7 @@ import type {
   ProviderSession,
   ProviderSessionOptions,
   SessionPermissionDecision,
+  SessionPermissionMode,
   SessionPermissionRequest,
   SessionPlan,
   SessionPlanEntry,
@@ -498,28 +499,7 @@ export class AcpProvider implements SessionProvider {
    */
   private async holdToReading(conn: AcpConnection, sessionId: string, setup: SessionSetup): Promise<SessionSetup> {
     const reading = this.turnMode ? { test: (id: string) => id === this.turnMode } : /^(plan|read[-_]?only|ask)$/i;
-    const modes = setup.modes as { currentModeId?: string; availableModes?: Array<{ id: string }> } | null | undefined;
-    const plan = modes?.availableModes?.find((m) => reading.test(m.id));
-    if (plan) {
-      if (modes?.currentModeId !== plan.id) {
-        await conn.agent.setSessionMode({ sessionId, modeId: plan.id }).catch((err: unknown) => {
-          debug(this.id, `could not switch to ${plan.id} mode; running in the agent's default mode`, err);
-        });
-      }
-      return setup;
-    }
-    const option = setup.configOptions?.find((o) => o.type === "select" && (o.category === "mode" || o.id === "mode"));
-    if (option?.type !== "select") return setup;
-    const value = flattenSelectOptions(option).find((o) => reading.test(o.value))?.value;
-    if (!value || option.currentValue === value) return setup;
-    try {
-      const changed = await conn.agent.setSessionConfigOption({ sessionId, configId: option.id, value });
-      const configOptions = returnedOptions(changed);
-      return configOptions ? { ...setup, configOptions } : setup;
-    } catch (err) {
-      debug(this.id, `could not switch to ${value} mode; running in the agent's default mode`, err);
-      return setup;
-    }
+    return (await switchAgentMode(conn, sessionId, setup, reading, this.id)).setup;
   }
 
   /** The model a session is on, as far as it says. */
@@ -871,11 +851,14 @@ class AcpAgentSession implements ProviderSession {
   private contextTokens: number | undefined;
   private contextWindow: number | undefined;
   private nativeSystemPrompt = false;
+  private setup: SessionSetup | undefined;
+  private mode: SessionPermissionMode | undefined;
   /** Updates often omit title/kind — remember them from the start event. */
   private readonly toolMeta = new Map<string, { name: string; title?: string; kind?: string }>();
 
   constructor(private readonly cfg: AcpSessionConfig) {
     this.provider = cfg.id;
+    this.mode = cfg.options.permissionMode;
   }
 
   get id(): string | undefined {
@@ -942,8 +925,23 @@ class AcpAgentSession implements ProviderSession {
         debug(this.provider, `could not switch to the requested "${mode}" mode`, err);
       });
     }
+    else if (this.mode) setup = await this.applyMode(conn, sessionId, setup, this.mode);
     if (options.model) setup = await this.cfg.selectModel(conn, sessionId, setup, options.model);
     if (options.effort) await this.cfg.selectEffort(conn, sessionId, setup, options.effort);
+    this.setup = setup;
+  }
+
+  /** Switch the agent's own mode to match, when it has one; permission answers follow the mode either way. */
+  private async applyMode(conn: AcpConnection, sessionId: string, setup: SessionSetup, mode: SessionPermissionMode): Promise<SessionSetup> {
+    const result = await switchAgentMode(conn, sessionId, setup, ACP_MODE_IDS[mode], this.provider);
+    if (!result.found) debug(this.provider, `the agent has no ${mode} mode; yagami applies it to the permission requests it answers`);
+    return result.setup;
+  }
+
+  async setPermissionMode(mode: SessionPermissionMode): Promise<void> {
+    this.mode = mode;
+    if (!this.conn || !this.sessionId || !this.setup) return; // open() applies it
+    this.setup = await this.applyMode(this.conn, this.sessionId, this.setup, mode);
   }
 
   private async onPermission(p: RequestPermissionRequest): Promise<RequestPermissionResponse> {
@@ -958,8 +956,9 @@ class AcpAgentSession implements ProviderSession {
       raw: p,
     };
     let decision: SessionPermissionDecision = "deny";
+    const automatic = acpModeDecision(this.mode, toolCall?.kind);
     try {
-      decision = await this.cfg.options.permissions.decide(request);
+      decision = automatic ?? (await this.cfg.options.permissions.decide(request));
     } catch (err) {
       // an unanswerable ask is a denied ask
       debug(this.provider, `the host's permission handler failed; denying ${request.tool}`, err);
@@ -1152,6 +1151,61 @@ function supportsSystemPromptAppend(init: InitializeResponse): boolean {
   const meta = (init.agentCapabilities as { _meta?: { antigravity?: { systemPrompt?: { append?: unknown } } } } | undefined)
     ?._meta;
   return meta?.antigravity?.systemPrompt?.append === true;
+}
+
+/**
+ * Put an ACP session in the first mode `wanted` matches. Agents offer modes
+ * two ways — ACP's session modes, and a "mode" config option, which is the
+ * only place OpenCode 2 has it. Returns the session's options afterwards and
+ * whether the agent has such a mode at all.
+ */
+async function switchAgentMode(
+  conn: AcpConnection,
+  sessionId: string,
+  setup: SessionSetup,
+  wanted: { test: (id: string) => boolean },
+  logAs: string,
+): Promise<{ setup: SessionSetup; found: boolean }> {
+  const modes = setup.modes as { currentModeId?: string; availableModes?: Array<{ id: string }> } | null | undefined;
+  const mode = modes?.availableModes?.find((m) => wanted.test(m.id));
+  if (mode) {
+    if (modes?.currentModeId !== mode.id) {
+      await conn.agent.setSessionMode({ sessionId, modeId: mode.id }).catch((err: unknown) => {
+        debug(logAs, `could not switch to ${mode.id} mode; running in the agent's current mode`, err);
+      });
+    }
+    return { setup: { ...setup, modes: { ...modes, currentModeId: mode.id } }, found: true };
+  }
+  const option = setup.configOptions?.find((o) => o.type === "select" && (o.category === "mode" || o.id === "mode"));
+  if (option?.type !== "select") return { setup, found: false };
+  const value = flattenSelectOptions(option).find((o) => wanted.test(o.value))?.value;
+  if (!value) return { setup, found: false };
+  if (option.currentValue === value) return { setup, found: true };
+  try {
+    const changed = await conn.agent.setSessionConfigOption({ sessionId, configId: option.id, value });
+    const configOptions = returnedOptions(changed);
+    return { setup: configOptions ? { ...setup, configOptions } : setup, found: true };
+  } catch (err) {
+    debug(logAs, `could not switch to ${value} mode; running in the agent's current mode`, err);
+    return { setup, found: true };
+  }
+}
+
+/** The agent mode ids each shared permission mode goes by across ACP agents. */
+const ACP_MODE_IDS: Record<SessionPermissionMode, RegExp> = {
+  default: /^(default|normal|code|build|agent)$/i,
+  acceptEdits: /^(accept[-_ ]?edits?|auto[-_ ]?edits?)$/i,
+  plan: /^(plan|read[-_]?only|ask)$/i,
+  bypassPermissions: /^(bypass[-_ ]?permissions|bypass|yolo|full[-_ ]?access|dangerous|auto[-_ ]?approve)$/i,
+};
+
+/** What a permission mode answers by itself for an ACP tool kind, before the host is asked. */
+export function acpModeDecision(mode: SessionPermissionMode | undefined, kind: string | undefined): SessionPermissionDecision | undefined {
+  if (mode === "bypassPermissions") return "allow";
+  const writes = kind === "edit" || kind === "delete" || kind === "move";
+  if (mode === "plan" && (writes || kind === "execute")) return "deny";
+  if (mode === "acceptEdits" && writes) return "allow";
+  return undefined;
 }
 
 /** Match a requested mode against the agent's available modes, tolerating camelCase vs kebab-case (e.g. acceptEdits → accept-edits). */

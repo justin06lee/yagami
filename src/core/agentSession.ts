@@ -14,6 +14,7 @@ import { classifyProviderFailure, ProviderError } from "./errors.js";
 import { settingSourcesFor, type Parity } from "./parity.js";
 import { PermissionAdapter, type PermissionHandler, type PermissionAdapterOptions } from "./permission.js";
 import { AsyncQueue } from "./providers/queue.js";
+import type { ContentBlockParam } from "./types.js";
 import { VERSION } from "../version.js";
 
 export interface AgentSessionOptions {
@@ -93,6 +94,17 @@ export class AgentSession implements AsyncIterable<SDKMessage> {
     };
   }
 
+  /**
+   * Change Agent SDK options before the first turn starts the process (a
+   * no-op afterwards: use setModel / setPermissionMode for a live session).
+   * Returns whether the change will take effect.
+   */
+  updateOptions(patch: Partial<Options>): boolean {
+    if (this.started) return false;
+    Object.assign(this.baseOptions, patch);
+    return true;
+  }
+
   /** Set (or clear) the host permission callback after construction. */
   setPermissionHandler(handler: PermissionHandler | undefined): void {
     this.permissions.setHandler(handler);
@@ -110,7 +122,6 @@ export class AgentSession implements AsyncIterable<SDKMessage> {
 
   /** Queue a user turn. The process starts on the first send and stays warm. */
   send(text: string, options: { images?: Array<{ data: string; mediaType?: string }> } = {}): void {
-    if (this.closed) throw new Error("session is closed");
     const content =
       options.images && options.images.length > 0
         ? [
@@ -118,6 +129,12 @@ export class AgentSession implements AsyncIterable<SDKMessage> {
             { type: "text" as const, text },
           ]
         : text;
+    this.sendContent(content);
+  }
+
+  /** Queue a user turn made of Anthropic content blocks (text, images, documents). */
+  sendContent(content: string | ContentBlockParam[]): void {
+    if (this.closed) throw new Error("session is closed");
     this.input.push({
       type: "user",
       message: { role: "user", content } as SDKUserMessage["message"],

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { YagamiEngine } from "../src/core/engine.js";
 import { SessionCache } from "../src/core/sessionCache.js";
+import { neutralDefaultProvider } from "../src/core/providers/registry.js";
 import { ApiError } from "../src/core/types.js";
 import { collect, FakeProvider, FULL_CAPS, reply } from "./helpers/fakeProvider.js";
 
@@ -431,6 +432,27 @@ describe("server tools", () => {
       engine.complete({ model: "codex", messages: [USER("who won?")], tools: WEB_SEARCH }),
     ).rejects.toThrow(/cannot run server tools/);
     expect(codex.calls).toHaveLength(0);
+  });
+
+  it("names the installed providers that can run them, not a vendor", async () => {
+    const engine = makeEngine([new FakeProvider("codex", { ...FULL_CAPS, serverTools: false, mcpServers: false }), new FakeProvider("grok")]);
+    await expect(engine.complete({ model: "codex", messages: [USER("who won?")], tools: WEB_SEARCH })).rejects.toThrow(
+      /Use a provider that can run server tools \(installed: grok\)/,
+    );
+    await expect(
+      engine.complete({ model: "codex", messages: [USER("hi")], mcp_servers: [{ type: "url", url: "http://x/mcp", name: "x" }], tools: [{ type: "mcp_toolset", mcp_server_name: "x" }] } as never),
+    ).rejects.toThrow(/Use a provider that can connect MCP servers \(installed: grok\)/);
+  });
+});
+
+describe("default provider without config", () => {
+  it("is the first installed provider by id, skipping agent-only ones — no vendor preferred", () => {
+    const engine = new YagamiEngine({
+      providers: [new FakeProvider("zed"), new FakeProvider("claude"), new FakeProvider("antigravity", { ...FULL_CAPS, agentOnly: true }), new FakeProvider("amp")],
+    });
+    expect(engine.defaultProviderId).toBe("amp");
+    expect(new YagamiEngine({ providers: [new FakeProvider("codex"), new FakeProvider("claude")], defaultProvider: "codex" }).defaultProviderId).toBe("codex");
+    expect(neutralDefaultProvider(["antigravity"], () => true)).toBe("antigravity");
   });
 });
 

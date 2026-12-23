@@ -111,7 +111,7 @@ export interface ProviderConfigEntry {
   /**
    * What kind of harness this entry is, for ids that are not presets. A
    * second Claude Code account is `{ kind: "claude", configDir }` under its
-   * own id; a CLI with only a print mode is `{ kind: "print", command, args }`.
+   * own id, a second Codex account `{ kind: "codex", configDir }`; a CLI with only a print mode is `{ kind: "print", command, args }`.
    * Default: the preset's kind, else "acp".
    */
   kind?: ProviderKind;
@@ -122,7 +122,10 @@ export interface ProviderConfigEntry {
   args?: string[];
   env?: Record<string, string>;
   label?: string;
-  /** Claude only: the account's config directory (CLAUDE_CONFIG_DIR). `~/.claude` is the default account. */
+  /**
+   * Claude and Codex: the account's directory — CLAUDE_CONFIG_DIR for Claude
+   * (`~/.claude` is the default account), CODEX_HOME for Codex.
+   */
   configDir?: string;
   /** Codex only: sandbox for completion turns. */
   sandbox?: CodexSandboxMode;
@@ -143,6 +146,17 @@ export interface ProviderConfigEntry {
 export interface ProviderCommonOptions {
   workDir?: string;
   appName?: string;
+}
+
+/**
+ * The harness that takes requests naming none, when config doesn't say:
+ * the first installed one by id, alphabetically — no vendor is preferred.
+ * Agent-only harnesses (Antigravity) are skipped, since the model API
+ * refuses them; one of those is the default only when nothing else is there.
+ */
+export function neutralDefaultProvider(ids: Iterable<string>, agentOnly: (id: string) => boolean = (id) => presetFor(id)?.agentOnly === true): string | undefined {
+  const sorted = [...ids].sort((a, b) => a.localeCompare(b));
+  return sorted.find((id) => !agentOnly(id)) ?? sorted[0];
 }
 
 export function presetFor(id: string): ProviderPreset | undefined {
@@ -172,11 +186,10 @@ export function createProvider(id: string, entry: ProviderConfigEntry = {}, comm
     });
   }
   if (kind === "codex") {
-    if (id !== "codex") {
-      throw new ProviderNotInstalledError(id, "Codex runs as the one `codex` provider; point it elsewhere with providers.codex.env.CODEX_HOME.", "a second codex provider is not supported");
-    }
     return new CodexProvider({
+      ...(id !== "codex" ? { id, label: entry.label ?? `Codex CLI (${id})` } : entry.label ? { label: entry.label } : {}),
       ...(entry.path ? { path: entry.path } : {}),
+      ...(entry.configDir ? { configDir: entry.configDir } : {}),
       ...(entry.sandbox ? { sandbox: entry.sandbox } : {}),
       ...(entry.env ? { env: entry.env } : {}),
       ...(common.workDir ? { workDir: common.workDir } : {}),
@@ -272,7 +285,7 @@ export function detectProviders(config: Record<string, ProviderConfigEntry> = {}
     const path = findExecutable(command, entry.path ? { explicit: entry.path } : {});
     return {
       id,
-      label: entry.label ?? (kind === "claude" && id !== "claude" ? `Claude Code (${id})` : preset?.label ?? id),
+      label: entry.label ?? (kind === "claude" && id !== "claude" ? `Claude Code (${id})` : kind === "codex" && id !== "codex" ? `Codex CLI (${id})` : preset?.label ?? id),
       kind,
       installed: path !== undefined && entry.enabled !== false,
       ...(path ? { path } : {}),

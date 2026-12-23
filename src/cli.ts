@@ -40,18 +40,19 @@ program
   .command("doctor")
   .description("check which coding-agent CLIs yagami can drive and whether they work")
   .option("--live", "send one real (tiny) completion through the default provider")
-  .option("--provider <id>", "provider to use for --live (default: config/claude)")
+  .option("--provider <id>", "provider to use for --live (default: config's, else the first installed by id)")
   .action(async (opts: { live?: boolean; provider?: string }) => {
     let failed = false;
     const { cfg, providerConfig } = hostProviders();
-    const defaultProvider = opts.provider ?? cfg.defaultProvider ?? "claude";
+    const configured = opts.provider ?? cfg.defaultProvider;
 
     console.log(`node        ${process.version}`);
     const configPath = path.join(yagamiConfigDir(), "config.json");
     console.log(`config      ${configPath}${fs.existsSync(configPath) ? "" : " (none — every installed harness is detected)"}`);
 
     console.log("\nproviders   (model ids route as \"<provider>:<model>\"; bare ids go to the default)");
-    const detected = await listHarnesses({ providerConfig, defaultProvider });
+    const detected = await listHarnesses({ providerConfig, ...(configured ? { defaultProvider: configured } : {}) });
+    const defaultProvider = configured ?? detected.find((d) => d.isDefault)?.id ?? "(none)";
     const installed = detected.filter((d) => d.installed);
     for (const d of detected) {
       const marker = d.id === defaultProvider ? "*" : " ";

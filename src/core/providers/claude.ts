@@ -19,7 +19,19 @@ import { debug } from "../log.js";
 import { flattenToolResultContent, mcpToolAllowed, parseMcpToolName, type McpServerSpec } from "../mcp.js";
 import { claudeLongContextModel, claudeResultContextWindow } from "../claudeModels.js";
 import type { EngineModel } from "../models.js";
-import type { PlanLimit, PlanUsage, Provider, ProviderCapabilities, ProviderStatus, TurnEvent, TurnRequest } from "../provider.js";
+import type {
+  PlanLimit,
+  PlanUsage,
+  ProviderCapabilities,
+  ProviderSession,
+  ProviderSessionCapabilities,
+  ProviderSessionOptions,
+  ProviderStatus,
+  SessionProvider,
+  TurnEvent,
+  TurnRequest,
+} from "../provider.js";
+import { ClaudeAgentSession } from "./claudeSession.js";
 import type { ContentBlockParam, ThinkingParam, Usage } from "../types.js";
 import { runCommand } from "./process.js";
 import { VERSION } from "../../version.js";
@@ -104,7 +116,7 @@ interface RawStreamEvent {
 }
 
 /** Claude Code through the Agent SDK, pointed at the user's signed-in binary. */
-export class ClaudeProvider implements Provider {
+export class ClaudeProvider implements SessionProvider {
   readonly id: string;
   readonly label: string;
   readonly executable: string;
@@ -121,6 +133,7 @@ export class ClaudeProvider implements Provider {
     serverTools: true,
     mcpServers: true,
   };
+  readonly sessionCapabilities: ProviderSessionCapabilities = { fork: true, mcpServers: true, nativeSystemPrompt: true };
 
   private readonly observedContexts = new Map<string, number>();
   private readonly configDir: string | undefined;
@@ -174,6 +187,28 @@ export class ClaudeProvider implements Provider {
     if (this.configDir === path.join(os.homedir(), ".claude")) delete env["CLAUDE_CONFIG_DIR"];
     else env["CLAUDE_CONFIG_DIR"] = this.configDir;
     return env;
+  }
+
+  /**
+   * A live, agentic Claude Code session (tools, permissions, the works) on
+   * this provider's account, behind the same surface as Codex and ACP
+   * sessions. It runs like the user's terminal (`parity: "terminal"`, the
+   * default) or without their settings and MCP servers (`"isolated"`).
+   * `native` takes extra Agent SDK `Options`. For the raw SDK message stream,
+   * use {@link AgentSession} directly.
+   */
+  openSession(options: ProviderSessionOptions): ProviderSession {
+    const env: Record<string, string | undefined> = { ...this.accountEnv() };
+    // the default account is the absence of CLAUDE_CONFIG_DIR, even when the host's own env sets it
+    if (this.configDir && !env["CLAUDE_CONFIG_DIR"]) env["CLAUDE_CONFIG_DIR"] = undefined;
+    return new ClaudeAgentSession({
+      id: this.id,
+      executable: this.executable,
+      loginCommand: this.loginCommand,
+      env,
+      mcpDelivery: () => this.mcpDelivery(),
+      options: { ...options, appName: options.appName ?? this.appName },
+    });
   }
 
   async *run(req: TurnRequest): AsyncGenerator<TurnEvent, void, undefined> {
@@ -555,7 +590,7 @@ function readSdkPackage(): { version?: string; claudeCodeVersion?: string } | un
   return undefined;
 }
 
-function mapThinking(t: ThinkingParam | undefined): ThinkingConfig | undefined {
+export function mapThinking(t: ThinkingParam | undefined): ThinkingConfig | undefined {
   if (t == null) return undefined;
   if (t.type === "enabled") {
     return typeof t.budget_tokens === "number" ? { type: "enabled", budgetTokens: t.budget_tokens } : { type: "enabled" };
