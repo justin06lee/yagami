@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as readline from "node:readline";
-import { resolveExecutable } from "../executable.js";
+import { expandHome, resolveExecutable } from "../executable.js";
 import { classifyProviderFailure, ProviderError } from "../errors.js";
 import { debug } from "../log.js";
 import type { EngineModel } from "../models.js";
@@ -28,6 +28,14 @@ import { VERSION } from "../../version.js";
 export type CodexSandboxMode = "read-only" | "workspace-write" | "danger-full-access";
 
 export interface CodexProviderOptions {
+  /** Provider id (default "codex"). A second Codex account is a second provider under its own id. */
+  id?: string;
+  label?: string;
+  /**
+   * The Codex account to use, by its home directory (CODEX_HOME). Omitted,
+   * the CLI runs as the host process would run it (`~/.codex`).
+   */
+  configDir?: string;
   /** Path to the `codex` binary. Auto-resolved when omitted. */
   path?: string;
   /** Working directory for completion turns. */
@@ -48,10 +56,10 @@ interface CodexItem {
 
 /** OpenAI Codex CLI via `codex exec --json`, signed in with the user's ChatGPT account. */
 export class CodexProvider implements SessionProvider {
-  readonly id = "codex";
-  readonly label = "Codex CLI";
+  readonly id: string;
+  readonly label: string;
   readonly executable: string;
-  readonly loginCommand = "codex login";
+  readonly loginCommand: string;
   readonly capabilities: ProviderCapabilities = {
     resume: true,
     fork: false,
@@ -78,7 +86,15 @@ export class CodexProvider implements SessionProvider {
     });
     this.workDir = options.workDir ?? path.join(os.tmpdir(), "yagami-workspace");
     this.sandbox = options.sandbox ?? "read-only";
-    this.env = { ...process.env, ...options.env };
+    this.id = options.id ?? "codex";
+    this.label = options.label ?? (this.id === "codex" ? "Codex CLI" : `Codex CLI (${this.id})`);
+    const home = options.configDir ? path.resolve(expandHome(options.configDir)) : undefined;
+    this.env = { ...process.env, ...options.env, ...(home ? { CODEX_HOME: home } : {}) };
+    this.loginCommand = !home
+      ? "codex login"
+      : process.platform === "win32"
+        ? `$env:CODEX_HOME="${home}"; codex login`
+        : `CODEX_HOME=${home} codex login`;
     fs.mkdirSync(this.workDir, { recursive: true });
   }
 
@@ -164,6 +180,7 @@ export class CodexProvider implements SessionProvider {
    */
   openSession(options: ProviderSessionOptions): ProviderSession {
     return new CodexAgentSession({
+      id: this.id,
       executable: this.executable,
       env: this.env,
       loginCommand: this.loginCommand,

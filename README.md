@@ -216,9 +216,9 @@ This resolves the parts of embedding Claude Code that every host would otherwise
 
 For a lower-level handle, `claudeCodeSession(prompt, { options })` returns the raw Agent SDK `Query`.
 
-### Building a UI on any other harness
+### One session interface for every harness
 
-The same idea works for the non-Claude harnesses — verbatim. Codex and every ACP agent implement `SessionProvider.openSession()`: a live, warm session on the harness's own engine (`codex app-server` — what the Codex TUI runs on; a persistent ACP connection for OpenCode, Gemini, and friends), with the harness's own config, sandbox, and approval flow. Nothing is overridden unless you pass `native` overrides (or `parity: "isolated"`, which switches the user's own MCP servers, plugins and apps off for a Codex thread); approval requests are forwarded to your handler exactly as the harness's own UI would prompt.
+Claude Code, Codex and every ACP agent implement `SessionProvider.openSession()`, so a host can drive all of them through one interface. (`AgentSession` above stays for hosts that want Claude's raw SDK messages.) Claude's session is a warm `claude` process run like your terminal (or with `parity: "isolated"`, without your settings and MCP servers). Its tool prompts reach `permissions.decide` with a `kind` (`execute`, `edit`, `read`, `fetch`, …), its AskUserQuestion questions and MCP elicitations reach `input`, and a Task subagent's text and tool calls arrive tagged `thread`. Codex and the ACP agents implement the same method: a live, warm session on the harness's own engine (`codex app-server` — what the Codex TUI runs on; a persistent ACP connection for OpenCode, Gemini, and friends), with the harness's own config, sandbox, and approval flow. Nothing is overridden unless you pass `native` overrides (or `parity: "isolated"`, which switches the user's own MCP servers, plugins and apps off for a Codex thread); approval requests are forwarded to your handler exactly as the harness's own UI would prompt.
 
 ```ts
 import { createProvider, isSessionProvider } from "@justin06lee/yagami";
@@ -248,12 +248,25 @@ if (isSessionProvider(codex)) {
 }
 ```
 
-`ProviderSessionOptions` takes `cwd`, `model`, `resume`, `effort`, `systemPrompt` (extra developer instructions where the harness supports them — Codex `developerInstructions`, Antigravity `_meta.antigravity.systemPrompt.append`), `permissions`, optional `input`, `mcpServers`, `onEvent` (unsolicited updates between turns such as reactive wakeups), and a `native` escape hatch (Codex: `{ sandbox, approvalPolicy, config }`; ACP: `{ mode, args }`). `mcpServers` (`{ name: { url, headers?, allowedTools? } }`, streamable HTTP) connects the session to your own tool servers on top of whatever the harness loads from its config. Codex asks before running their tools, and that ask reaches `permissions.decide` with `server` set to the MCP server's name, so a host can allow exactly its own tools. ACP agents take the servers when they advertise HTTP MCP support or their preset enables `httpMcp` (such as Google Antigravity's `agy acp`), and they don't enforce `allowedTools`. A session provider reports `sessionCapabilities` (`fork`, `mcpServers`, `nativeSystemPrompt`); when `fork` is true, `{ resume, fork: true }` branches at the tip and `{ resume, forkAt: turnId }` branches through an exact `turn` event without mutating the source conversation. ACP `usage_update` notifications stream live `context` events (`tokens`, `window`) and carry `contextTokens`/`contextWindow` on `done`. Input fields preserve labels, options, required/secret flags, primitive constraints, and URLs; omitting the handler declines safely instead of hanging a turn. ACP sessions also map `effort` onto the agent's `thought_level` option when the session's model has one; the level is checked against the model you picked, not the agent's default. The completion-turn `run()` path stays for API-style callers; sessions are for hosts that want the real interactive agent.
+`ProviderSessionOptions` takes `cwd`, `model`, `resume`, `effort`, `systemPrompt` (extra instructions on top of the harness's own: appended to Claude Code's system prompt, Codex `developerInstructions`, Antigravity `_meta.antigravity.systemPrompt.append`), `permissions`, `permissionMode`, optional `input`, `mcpServers`, `onEvent` (unsolicited updates between turns such as reactive wakeups), and a `native` escape hatch (Codex: `{ sandbox, approvalPolicy, config }`; ACP: `{ mode, args }`). `mcpServers` (`{ name: { url, headers?, allowedTools? } }`, streamable HTTP) connects the session to your own tool servers on top of whatever the harness loads from its config. Codex asks before running their tools, and that ask reaches `permissions.decide` with `server` set to the MCP server's name, so a host can allow exactly its own tools. ACP agents take the servers when they advertise HTTP MCP support or their preset enables `httpMcp` (such as Google Antigravity's `agy acp`), and they don't enforce `allowedTools`. A session provider reports `sessionCapabilities` (`fork`, `mcpServers`, `nativeSystemPrompt`); when `fork` is true, `{ resume, fork: true }` branches at the tip and `{ resume, forkAt: turnId }` branches through an exact `turn` event without mutating the source conversation. ACP `usage_update` notifications stream live `context` events (`tokens`, `window`) and carry `contextTokens`/`contextWindow` on `done`. Input fields preserve labels, options, required/secret flags, primitive constraints, and URLs; omitting the handler declines safely instead of hanging a turn. ACP sessions also map `effort` onto the agent's `thought_level` option when the session's model has one; the level is checked against the model you picked, not the agent's default.
+
+`permissionMode` (`"default" | "acceptEdits" | "plan" | "bypassPermissions"`, after Claude Code's) is one vocabulary for every harness, and `session.setPermissionMode(mode)` changes it mid-session. Omitted, each harness keeps its own configuration.
+
+| Mode | Claude | Codex | ACP agent |
+|---|---|---|---|
+| `default` | the SDK's mode, switched live | `workspace-write` sandbox, asks on request | its `default`/`build`/`code`/`agent` mode when it has one |
+| `acceptEdits` | the SDK's mode | `workspace-write`; edit approvals answered "allow" by yagami | its `accept-edits` mode if any; edit/delete/move requests allowed by yagami |
+| `plan` | the SDK's mode | `read-only` sandbox; edit and command approvals refused | its `plan`/`read-only`/`ask` mode; edit/delete/move/execute requests refused |
+| `bypassPermissions` | the SDK's mode | `danger-full-access`, approval policy `never` | its `bypass`/`yolo`/full-access mode if any; every request allowed |
+
+Claude switches at once. Codex starts the thread in the mode and sends a later switch with the next `turn/start`, so it applies from the next turn. An ACP agent switches its own mode when it has a matching one, and yagami answers the agent's permission requests by the mode either way; requests answered by the mode still produce a `permission` event. Codex sessions stream `context` events (`tokens` is the latest request's context, `window` the model's context window, from `thread/tokenUsage/updated`) and put `contextTokens`/`contextWindow` on `done`, as Claude and ACP sessions do.
+
+The completion-turn `run()` path stays for API-style callers; sessions are for hosts that want the real interactive agent.
 
 
 ## Providers
 
-A bare model id goes to the **default provider** (Claude Code unless you change it). `"<provider>:<model>"` routes to another harness; a bare provider id (`"codex"`) means that harness's own default model. `yagami.models.list()` and `yagami models` list everything that's actually installed, with ids ready to paste.
+A bare model id goes to the **default provider**: the one config names (`defaultProvider`), else the first installed harness by id, alphabetically, skipping agent-only ones. No vendor is preferred, so set `defaultProvider` if bare ids should land somewhere particular. `"<provider>:<model>"` routes to another harness; a bare provider id (`"codex"`) means that harness's own default model. `yagami.models.list()` and `yagami models` list everything that's actually installed, with ids ready to paste.
 
 | Provider | Driven through | Resume | Images | System prompt | Thinking / effort |
 |---|---|---|---|---|---|
@@ -268,7 +281,7 @@ The ACP row is the [ACP registry](https://agentclientprotocol.com/registry)'s co
 
 "Emulated" means the system prompt is folded into the user turn as a `<system>` block; unsupported `thinking`/`effort` are accepted and reported in `ignored` (on `engine.complete()` and `turn()`) rather than rejected. An ACP agent whose model has no reasoning-level option, or not the level asked for, keeps its own (the debug log says so); the levels are the requested model's, which can differ from the agent's default model or be absent, as with OpenCode's local models. Without native forking, a resumed session is single-use: a sibling branch of the same conversation falls back to transcript replay instead of corrupting the shared session.
 
-Any other agent works too — add it to config with its launch command. `kind` says how to drive an id that isn't a preset: `"acp"` (the default), `"print"` for a CLI with only a non-interactive mode, or `"claude"` for another Claude Code account:
+Any other agent works too — add it to config with its launch command. `kind` says how to drive an id that isn't a preset: `"acp"` (the default), `"print"` for a CLI with only a non-interactive mode, `"claude"` for another Claude Code account, or `"codex"` for another Codex account:
 
 ```jsonc
 {
@@ -280,6 +293,7 @@ Any other agent works too — add it to config with its launch command. `kind` s
     "my-cli":   { "kind": "print", "command": "my-cli", "args": ["-p", "{prompt}"],   // no {prompt}: the prompt goes to stdin
                   "modelArgs": ["--model", "{model}"], "models": ["small", "big"] },
     "claude-personal": { "kind": "claude", "configDir": "~/.claude-personal" },
+    "codex-work":      { "kind": "codex", "configDir": "~/.codex-work" },   // CODEX_HOME for a second Codex account
     "goose":    { "enabled": false }                        // hide a preset even if installed
   }
 }

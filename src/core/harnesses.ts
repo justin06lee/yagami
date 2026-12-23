@@ -6,7 +6,7 @@
 
 import { loadHostEngineConfig } from "./hostConfig.js";
 import type { Provider, ProviderStatus } from "./provider.js";
-import { createProvider, detectProviders, presetFor, type ProviderConfigEntry, type ProviderKind } from "./providers/registry.js";
+import { createProvider, detectProviders, neutralDefaultProvider, presetFor, type ProviderConfigEntry, type ProviderKind } from "./providers/registry.js";
 
 export interface Harness {
   id: string;
@@ -110,7 +110,8 @@ export async function listHarnesses(options: ListHarnessesOptions = {}): Promise
 
   const installed = rows.filter((r) => r.installed).map((r) => r.id);
   const wanted = options.defaultProvider ?? host.defaultProvider;
-  const defaultId = wanted && installed.includes(wanted) ? wanted : installed.includes("claude") ? "claude" : installed[0];
+  const agentOnly = new Set(rows.filter((r) => r.agentOnly).map((r) => r.id));
+  const defaultId = wanted && installed.includes(wanted) ? wanted : neutralDefaultProvider(installed, (id) => agentOnly.has(id));
 
   return Promise.all(
     rows.map(async ({ provider, ...row }): Promise<Harness> => {

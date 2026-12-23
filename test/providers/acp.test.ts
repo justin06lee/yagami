@@ -2,7 +2,7 @@ import * as os from "node:os";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import type { AcpConnection, AcpHandlers } from "../../src/core/providers/acp.js";
-import { AcpProvider, acpMcpServers, rejectOption } from "../../src/core/providers/acp.js";
+import { AcpProvider, acpMcpServers, acpModeDecision, rejectOption } from "../../src/core/providers/acp.js";
 import { AuthRequiredError, ProviderError, UsageLimitError } from "../../src/core/errors.js";
 import { collect } from "../helpers/fakeProvider.js";
 
@@ -654,6 +654,32 @@ describe("AcpProvider.openSession", () => {
     await s.interrupt();
     expect(fake.calls["cancel"]).toEqual([{ sessionId: "ses-old" }]);
     await s.close();
+  });
+
+  it("puts the agent in the mode matching permissionMode, and follows setPermissionMode", async () => {
+    const fake = sessionFake();
+    const s = provider(fake).openSession({ cwd: "/tmp/proj", permissionMode: "plan", permissions: { decide: async () => "allow" } });
+    await collect(s.send("hi"));
+    expect(fake.calls["setSessionMode"]).toEqual([{ sessionId: "ses-9", modeId: "plan" }]);
+    await s.setPermissionMode!("default");
+    expect(fake.calls["setSessionMode"]).toEqual([{ sessionId: "ses-9", modeId: "plan" }, { sessionId: "ses-9", modeId: "build" }]);
+    // no accept-edits mode on this agent: nothing to switch, permission answers follow it instead
+    await s.setPermissionMode!("acceptEdits");
+    expect(fake.calls["setSessionMode"]).toHaveLength(2);
+    await s.close();
+  });
+
+  it("answers permission requests by mode before asking the host", async () => {
+    const decide = vi.fn(async () => "deny" as const);
+    const fake = sessionFake();
+    const s = provider(fake).openSession({ cwd: "/tmp/proj", permissionMode: "bypassPermissions", permissions: { decide } });
+    const events = await collect(s.send("hi"));
+    await s.close();
+    expect(decide).not.toHaveBeenCalled();
+    expect(events.find((e) => e.type === "permission")).toMatchObject({ decision: "allow" });
+    expect(["read", "edit", "delete", "execute"].map((k) => acpModeDecision("plan", k))).toEqual([undefined, "deny", "deny", "deny"]);
+    expect(["read", "edit", "move", "execute"].map((k) => acpModeDecision("acceptEdits", k))).toEqual([undefined, "allow", "allow", undefined]);
+    expect(acpModeDecision("default", "edit")).toBeUndefined();
   });
 
   it("skips an effort the picked model does not offer instead of failing the turn", async () => {

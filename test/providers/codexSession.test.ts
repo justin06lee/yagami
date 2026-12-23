@@ -184,11 +184,55 @@ describe("CodexAgentSession", () => {
     expect((tools[3]!["output"] as { output: string }).output).toBe('decision="accept" currentTime=true');
     const perm = events.find((e: AgentEvent) => e.type === "permission") as Record<string, unknown>;
     expect(perm).toMatchObject({ decision: "allow" });
+    // the context it fills and the model's window, from thread/tokenUsage/updated
+    expect(events).toContainEqual({ type: "context", tokens: 50, window: 200000 });
     expect(events.at(-1)).toEqual({
       type: "done",
       usage: { input_tokens: 30, output_tokens: 20, cache_read_input_tokens: 8, cache_creation_input_tokens: 2 },
+      contextTokens: 50,
+      contextWindow: 200000,
       stopReason: "end_turn",
     });
+  });
+
+  it("starts the thread in the permission mode asked for and carries a switch on the next turn", async () => {
+    const s = new CodexAgentSession({
+      executable: FAKE,
+      env: process.env,
+      loginCommand: "codex login",
+      options: { cwd: os.tmpdir(), permissionMode: "plan", permissions: { decide: async () => "allow" } } as never,
+    });
+    const text = async (prompt: string) =>
+      JSON.parse((await collect(s.send(prompt))).filter((e) => e.type === "text").map((e) => (e as { text: string }).text).join(""));
+    const first = await text("[modes]");
+    expect(first).toEqual({ start: { sandbox: "read-only", approvalPolicy: "on-request" }, turn: {} });
+    await s.setPermissionMode!("bypassPermissions");
+    const second = await text("[modes]");
+    expect(second.turn).toEqual({ approvalPolicy: "never", sandboxPolicy: { type: "dangerFullAccess" } });
+    // sent once: later turns keep it without repeating it
+    expect((await text("[modes]")).turn).toEqual({});
+    await s.close();
+  });
+
+  it("answers approvals by permission mode before asking the host", async () => {
+    const asked: SessionPermissionRequest[] = [];
+    const open = (permissionMode: string) =>
+      new CodexAgentSession({
+        executable: FAKE,
+        env: process.env,
+        loginCommand: "codex login",
+        options: { cwd: os.tmpdir(), permissionMode, permissions: { decide: async (r: SessionPermissionRequest) => (asked.push(r), "deny") } } as never,
+      });
+    // the fake asks to run "echo hi" each turn
+    const bypass = open("bypassPermissions");
+    const allowed = await collect(bypass.send("run it"));
+    await bypass.close();
+    expect(allowed.find((e) => e.type === "permission")).toMatchObject({ decision: "allow" });
+    const plan = open("plan");
+    const refused = await collect(plan.send("run it"));
+    await plan.close();
+    expect(refused.find((e) => e.type === "permission")).toMatchObject({ decision: "deny" });
+    expect(asked).toEqual([]);
   });
 
   it("maps allow_always to acceptForSession and deny to a declined execution", async () => {

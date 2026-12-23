@@ -10,6 +10,7 @@ import type {
   ProviderSession,
   ProviderSessionOptions,
   SessionPermissionDecision,
+  SessionPermissionMode,
   SessionPermissionRequest,
   SessionInputField,
   SessionInputRequest,
@@ -34,6 +35,8 @@ import { VERSION } from "../../version.js";
  */
 
 interface CodexSessionConfig {
+  /** Provider id events and errors carry (default "codex"; a second account has its own). */
+  id?: string;
   executable: string;
   env: NodeJS.ProcessEnv;
   loginCommand: string;
@@ -116,6 +119,26 @@ export function exhaustedResetsAt(snapshot: unknown): number | undefined {
   return latest;
 }
 
+/**
+ * How a permission mode maps onto Codex: its sandbox, and when it asks.
+ * `plan` is the read-only sandbox, `default` and `acceptEdits` write inside
+ * the workspace (acceptEdits answers edit approvals itself), and
+ * `bypassPermissions` is full access with nothing asked.
+ */
+export function codexModeSettings(mode: SessionPermissionMode): {
+  sandbox: "read-only" | "workspace-write" | "danger-full-access";
+  approvalPolicy: "on-request" | "never";
+  sandboxPolicy: Record<string, unknown>;
+} {
+  if (mode === "plan") return { sandbox: "read-only", approvalPolicy: "on-request", sandboxPolicy: { type: "readOnly", networkAccess: false } };
+  if (mode === "bypassPermissions") return { sandbox: "danger-full-access", approvalPolicy: "never", sandboxPolicy: { type: "dangerFullAccess" } };
+  return {
+    sandbox: "workspace-write",
+    approvalPolicy: "on-request",
+    sandboxPolicy: { type: "workspaceWrite", writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false },
+  };
+}
+
 const isPlainObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 
 /** Deep-merge two Codex config overrides; `b` wins where both set a value. */
@@ -131,7 +154,7 @@ function mergeConfig(a: Record<string, unknown> | undefined, b: Record<string, u
 }
 
 export class CodexAgentSession implements ProviderSession {
-  readonly provider = "codex";
+  readonly provider: string;
 
   private child: ChildProcess | undefined;
   private nextId = 1;
@@ -153,8 +176,17 @@ export class CodexAgentSession implements ProviderSession {
   /** Threads this session's agents spawned (and theirs, all the way down):
    *  their work is forwarded tagged with the thread instead of dropped. */
   private readonly subThreads = new Set<string>();
+  /** The permission mode asked for, and whether the thread has yet to hear of a change. */
+  private mode: SessionPermissionMode | undefined;
+  private modeChanged = false;
+  /** Latest context occupancy and the model's window, from thread/tokenUsage/updated. */
+  private contextTokens: number | undefined;
+  private contextWindow: number | undefined;
 
-  constructor(private readonly config: CodexSessionConfig) {}
+  constructor(private readonly config: CodexSessionConfig) {
+    this.provider = config.id ?? "codex";
+    this.mode = config.options.permissionMode;
+  }
 
   get id(): string | undefined {
     return this.threadId;
@@ -171,14 +203,14 @@ export class CodexAgentSession implements ProviderSession {
   private classify(err: unknown): Error {
     const message = err instanceof Error ? err.message : String(err);
     if (looksLikeAuthFailure(message)) {
-      return new AuthRequiredError("codex", this.config.loginCommand, message.slice(0, 200));
+      return new AuthRequiredError(this.provider, this.config.loginCommand, message.slice(0, 200));
     }
-    return classifyProviderFailure("codex", this.config.loginCommand, err);
+    return classifyProviderFailure(this.provider, this.config.loginCommand, err);
   }
 
   private request(method: string, params: unknown): Promise<Record<string, unknown>> {
     const child = this.child;
-    if (!child?.stdin?.writable) return Promise.reject(new ProviderError("codex", "app-server is not running"));
+    if (!child?.stdin?.writable) return Promise.reject(new ProviderError(this.provider, "app-server is not running"));
     const id = this.nextId++;
     const promise = new Promise<Record<string, unknown>>((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
@@ -248,11 +280,15 @@ export class CodexAgentSession implements ProviderSession {
     const native = (options.native ?? {}) as CodexNative;
     const isolation = options.parity === "isolated" ? await this.isolation(options.cwd, options.mcpServers) : undefined;
     const config = codexMcpConfig(mergeConfig(isolation, native.config), options.mcpServers);
+    const fromMode = this.mode ? codexModeSettings(this.mode) : undefined;
+    const approvalPolicy = native.approvalPolicy ?? fromMode?.approvalPolicy;
+    const sandbox = native.sandbox ?? fromMode?.sandbox;
+    this.modeChanged = false;
     const overrides = {
       cwd: options.cwd,
       ...(options.model ? { model: options.model } : {}),
-      ...(native.approvalPolicy ? { approvalPolicy: native.approvalPolicy } : {}),
-      ...(native.sandbox ? { sandbox: native.sandbox } : {}),
+      ...(approvalPolicy ? { approvalPolicy } : {}),
+      ...(sandbox ? { sandbox } : {}),
       ...(config ? { config } : {}),
       ...(options.systemPrompt ? { developerInstructions: options.systemPrompt } : {}),
     };
@@ -263,7 +299,7 @@ export class CodexAgentSession implements ProviderSession {
         ...overrides,
       });
       this.threadId = (forked["thread"] as { id?: string } | undefined)?.id;
-      if (!this.threadId) throw new ProviderError("codex", "thread/fork returned no thread id");
+      if (!this.threadId) throw new ProviderError(this.provider, "thread/fork returned no thread id");
       return;
     }
     if (options.resume) {
@@ -275,7 +311,7 @@ export class CodexAgentSession implements ProviderSession {
     }
     const started = await this.request("thread/start", overrides);
     this.threadId = (started["thread"] as { id?: string } | undefined)?.id;
-    if (!this.threadId) throw new ProviderError("codex", "thread/start returned no thread id");
+    if (!this.threadId) throw new ProviderError(this.provider, "thread/start returned no thread id");
   }
 
   /**
@@ -390,7 +426,7 @@ export class CodexAgentSession implements ProviderSession {
         break;
       }
       case "thread/tokenUsage/updated": {
-        const usage = params["tokenUsage"] as { last?: Record<string, number> } | undefined;
+        const usage = params["tokenUsage"] as { last?: Record<string, number>; modelContextWindow?: unknown; model_context_window?: unknown } | undefined;
         const last = usage?.last;
         if (last) {
           this.lastUsage = {
@@ -399,6 +435,19 @@ export class CodexAgentSession implements ProviderSession {
             cache_read_input_tokens: last["cachedInputTokens"] ?? 0,
             cache_creation_input_tokens: last["cacheWriteInputTokens"] ?? 0,
           };
+        }
+        // occupancy is the latest request's whole context: what went in plus what came out
+        const total = last ? (typeof last["totalTokens"] === "number" ? last["totalTokens"] : (last["inputTokens"] ?? 0) + (last["outputTokens"] ?? 0)) : undefined;
+        const windowRaw = usage?.modelContextWindow ?? usage?.model_context_window;
+        const window = typeof windowRaw === "number" && windowRaw > 0 ? windowRaw : undefined;
+        if (total !== undefined) this.contextTokens = total;
+        if (window !== undefined) this.contextWindow = window;
+        if (total !== undefined || window !== undefined) {
+          this.push({
+            type: "context",
+            ...(this.contextTokens !== undefined ? { tokens: this.contextTokens } : {}),
+            ...(this.contextWindow !== undefined ? { window: this.contextWindow } : {}),
+          });
         }
         break;
       }
@@ -436,13 +485,15 @@ export class CodexAgentSession implements ProviderSession {
           const message = turn.error?.message ?? "turn failed";
           queue.fail(
             isUsageLimit(turn.error?.codexErrorInfo, message)
-              ? new UsageLimitError("codex", this.limitResetsAt, message)
+              ? new UsageLimitError(this.provider, this.limitResetsAt, message)
               : this.classify(new Error(message)),
           );
         } else {
           queue.push({
             type: "done",
             ...(this.lastUsage ? { usage: this.lastUsage } : {}),
+            ...(this.contextTokens !== undefined ? { contextTokens: this.contextTokens } : {}),
+            ...(this.contextWindow !== undefined ? { contextWindow: this.contextWindow } : {}),
             stopReason: turn.status === "interrupted" ? "interrupted" : "end_turn",
           });
           queue.end();
@@ -456,7 +507,7 @@ export class CodexAgentSession implements ProviderSession {
       }
       case "error": {
         // non-fatal server chatter; the turn's fate rides turn/completed
-        this.push({ type: "raw", provider: "codex", payload: { method, params } });
+        this.push({ type: "raw", provider: this.provider, payload: { method, params } });
         break;
       }
       default:
@@ -608,15 +659,32 @@ export class CodexAgentSession implements ProviderSession {
       case "userMessage":
         break;
       default:
-        if (!thread) push({ type: "raw", provider: "codex", payload: item });
+        if (!thread) push({ type: "raw", provider: this.provider, payload: item });
         break;
     }
   }
 
   // ── approvals: forwarded to the host, answered like the TUI would ──
 
+  /**
+   * What the permission mode answers by itself, before the host is asked:
+   * bypass allows everything, plan refuses edits and commands (anything
+   * past the read-only sandbox), acceptEdits allows edits.
+   */
+  private modeDecision(request: SessionPermissionRequest): SessionPermissionDecision | undefined {
+    if (this.mode === "bypassPermissions") return "allow";
+    if (this.mode === "plan" && (request.kind === "edit" || request.kind === "execute")) return "deny";
+    if (this.mode === "acceptEdits" && request.kind === "edit") return "allow";
+    return undefined;
+  }
+
   private async decide(request: SessionPermissionRequest, signal?: AbortSignal): Promise<SessionPermissionDecision> {
     if (signal?.aborted) return "deny";
+    const automatic = this.modeDecision(request);
+    if (automatic) {
+      this.push({ type: "permission", request, decision: automatic });
+      return automatic;
+    }
     try {
       const decision = await this.config.options.permissions.decide(request, signal);
       this.push({ type: "permission", request, decision });
@@ -631,7 +699,7 @@ export class CodexAgentSession implements ProviderSession {
     switch (method) {
       case "item/commandExecution/requestApproval": {
         const decision = await this.decide({
-          provider: "codex",
+          provider: this.provider,
           ...(this.threadId ? { sessionId: this.threadId } : {}),
           tool: "shell",
           kind: "execute",
@@ -646,7 +714,7 @@ export class CodexAgentSession implements ProviderSession {
       }
       case "item/fileChange/requestApproval": {
         const decision = await this.decide({
-          provider: "codex",
+          provider: this.provider,
           ...(this.threadId ? { sessionId: this.threadId } : {}),
           tool: "apply_patch",
           kind: "edit",
@@ -662,7 +730,7 @@ export class CodexAgentSession implements ProviderSession {
       case "item/permissions/requestApproval": {
         const requested = params["permissions"] as Record<string, unknown> | undefined;
         const decision = await this.decide({
-          provider: "codex",
+          provider: this.provider,
           ...(this.threadId ? { sessionId: this.threadId } : {}),
           tool: "permissions",
           kind: "other",
@@ -681,7 +749,7 @@ export class CodexAgentSession implements ProviderSession {
       case "execCommandApproval":
       case "applyPatchApproval": {
         const decision = await this.decide({
-          provider: "codex",
+          provider: this.provider,
           ...(this.threadId ? { sessionId: this.threadId } : {}),
           tool: method === "execCommandApproval" ? "shell" : "apply_patch",
           kind: method === "execCommandApproval" ? "execute" : "edit",
@@ -700,7 +768,7 @@ export class CodexAgentSession implements ProviderSession {
         break;
       }
       case "item/tool/requestUserInput": {
-        const response = await this.input(codexQuestionRequest(this.threadId, params), signal);
+        const response = await this.input(codexQuestionRequest(this.provider, this.threadId, params), signal);
         const values = response.action === "accept" ? response.values ?? {} : {};
         this.respond(id, {
           answers: Object.fromEntries(
@@ -718,7 +786,7 @@ export class CodexAgentSession implements ProviderSession {
         const approval = mcpApprovalOf(params);
         if (approval) {
           const decision = await this.decide({
-            provider: "codex",
+            provider: this.provider,
             ...(this.threadId ? { sessionId: this.threadId } : {}),
             tool: approval.tool,
             server: approval.server,
@@ -731,7 +799,7 @@ export class CodexAgentSession implements ProviderSession {
           this.respond(id, { action: allowed ? "accept" : "decline", content: null, _meta: null });
           break;
         }
-        const response = await this.input(elicitationRequest("codex", this.threadId, params), signal);
+        const response = await this.input(elicitationRequest(this.provider, this.threadId, params), signal);
         this.respond(id, { ...elicitationResponse(response), _meta: null });
         break;
       }
@@ -764,8 +832,8 @@ export class CodexAgentSession implements ProviderSession {
   // ── the ProviderSession surface ────────────────────────────────────
 
   async *send(input: string | ContentBlockParam[]): AsyncGenerator<AgentEvent, void, undefined> {
-    if (this.closed) throw new ProviderError("codex", "session is closed");
-    if (this.sending) throw new ProviderError("codex", "a turn is already running");
+    if (this.closed) throw new ProviderError(this.provider, "session is closed");
+    if (this.sending) throw new ProviderError(this.provider, "a turn is already running");
     // Claim the turn before the first await: two cold sends otherwise both
     // pass the guard and replace each other's event queue after initialize.
     this.sending = true;
@@ -795,9 +863,13 @@ export class CodexAgentSession implements ProviderSession {
       this.lastUsage = undefined;
       this.emitted.clear();
       this.reasoningEmitted.clear();
+      // a mode switched mid-session reaches Codex with the next turn, and stays
+      const modeOverride = this.mode && this.modeChanged ? codexModeSettings(this.mode) : undefined;
+      this.modeChanged = false;
       const result = await this.request("turn/start", {
         threadId: this.threadId,
         input: items,
+        ...(modeOverride ? { approvalPolicy: modeOverride.approvalPolicy, sandboxPolicy: modeOverride.sandboxPolicy } : {}),
         ...(this.config.options.effort ? { effort: this.config.options.effort } : {}),
       });
       const turnId = (result["turn"] as { id?: string } | undefined)?.id;
@@ -829,10 +901,18 @@ export class CodexAgentSession implements ProviderSession {
     await request;
   }
 
+  /** Applied from the next turn: Codex takes sandbox and approval policy at turn start. */
+  async setPermissionMode(mode: SessionPermissionMode): Promise<void> {
+    if (mode === this.mode) return;
+    this.mode = mode;
+    // open() clears this as it starts the thread in the current mode
+    this.modeChanged = true;
+  }
+
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
-    this.fail(new ProviderError("codex", "session closed"));
+    this.fail(new ProviderError(this.provider, "session closed"));
     killTree(this.child);
     this.child = undefined;
   }
@@ -856,7 +936,7 @@ function codexPlanStatus(value: unknown): SessionPlanStatus {
   return value === "completed" ? "completed" : value === "inProgress" || value === "in_progress" ? "in_progress" : "pending";
 }
 
-function codexQuestionRequest(sessionId: string | undefined, raw: Record<string, unknown>): SessionInputRequest {
+function codexQuestionRequest(provider: string, sessionId: string | undefined, raw: Record<string, unknown>): SessionInputRequest {
   const questions = Array.isArray(raw["questions"]) ? raw["questions"] : [];
   const fields: SessionInputField[] = questions.flatMap((value) => {
     const question = value as Record<string, unknown>;
@@ -884,7 +964,7 @@ function codexQuestionRequest(sessionId: string | undefined, raw: Record<string,
     }];
   });
   return {
-    provider: "codex",
+    provider,
     ...(sessionId ? { sessionId } : {}),
     kind: "questions",
     message: fields.length === 1 ? fields[0]!.label : "Input requested",

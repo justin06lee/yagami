@@ -7,6 +7,7 @@ import { parseModelRef, qualifiedModel } from "../src/core/provider.js";
 import { createProvider, detectProviders, PROVIDER_PRESETS, presetFor } from "../src/core/providers/registry.js";
 import { ClaudeProvider } from "../src/core/providers/claude.js";
 import { PrintProvider } from "../src/core/providers/print.js";
+import { CodexProvider } from "../src/core/providers/codex.js";
 import { classifyProviderFailure, ProviderError, ProviderNotInstalledError, toApiError, UsageLimitError } from "../src/core/errors.js";
 import { SseSynthesizer } from "../src/core/sse.js";
 
@@ -115,8 +116,16 @@ describe("registry", () => {
     expect(detectProviders({ mine: { kind: "print", command: "definitely-not-a-real-binary-xyz" } }).find((d) => d.id === "mine")).toMatchObject({ kind: "print", installed: false });
   });
 
-  it("refuses a second Codex provider instead of quietly making an ACP agent of it", () => {
-    expect(() => createProvider("codex-two", { kind: "codex" })).toThrowError(/second codex provider/);
+  it("makes a second Codex account its own provider, on its own CODEX_HOME", () => {
+    const p = createProvider("codex-work", { kind: "codex", path: process.execPath, configDir: "/tmp/codex-work" });
+    expect(p).toBeInstanceOf(CodexProvider);
+    const home = path.resolve("/tmp/codex-work");
+    expect(p).toMatchObject({ id: "codex-work", label: "Codex CLI (codex-work)" });
+    expect(p.loginCommand).toBe(process.platform === "win32" ? `$env:CODEX_HOME="${home}"; codex login` : `CODEX_HOME=${home} codex login`);
+    expect((p as unknown as { env: NodeJS.ProcessEnv }).env["CODEX_HOME"]).toBe(home);
+    const session = (p as CodexProvider).openSession({ cwd: os.tmpdir(), permissions: { decide: async () => "deny" } });
+    expect(session.provider).toBe("codex-work");
+    expect(createProvider("codex", { path: process.execPath })).toMatchObject({ id: "codex", label: "Codex CLI", loginCommand: "codex login" });
   });
 });
 
